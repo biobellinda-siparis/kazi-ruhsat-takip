@@ -160,6 +160,13 @@ create policy "ekip_dosya_yaz" on storage.objects for insert to authenticated wi
 drop policy if exists "ekip_dosya_sil" on storage.objects;
 create policy "ekip_dosya_sil" on storage.objects for delete to authenticated using (bucket_id = 'ruhsat-dosyalari' and public.benim_rolum() = 'ibb');
 
+-- Erişim izinleri ("Grant API access to new tables automatically" kapalı olsa da çalışması için)
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.ruhsatlar, public.poz_fiyatlari, public.ayarlar, public.kullanicilar, public.taahhutler to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.benim_rolum(), public.benim_kurumum(), public.ruhsat_dosya_yetkisi(text) to authenticated;
+revoke all on public.ruhsatlar, public.poz_fiyatlari, public.ayarlar, public.kullanicilar, public.taahhutler from anon;
+
 -- 2026 ayarları ve poz fiyatları (RUHSAT HESAPLAMA 2026.xlsx)
 insert into public.ayarlar (id, deger) values (1, '{"zayiat_orani":0.12,"harc_orani":0.002,"k1_ust":30,"k1":1324.7,"k2_ust":100,"k2":2644.35,"k3_baz":2107,"k3_birim":17.58,"koordinat":"EPSG:5254","ruhsat_sefi":"","mudur_yardimcisi":"","mudur":"","mudurluk":"ALTYAPI KOORDİNASYON ŞUBE MÜDÜRLÜĞÜ","kurum_basligi":"BÜYÜKŞEHİR BELEDİYE BAŞKANLIĞINA"}')
 on conflict (id) do nothing;
