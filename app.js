@@ -1,0 +1,676 @@
+/* Kazı Ruhsat Takip - uygulama */
+(function () {
+  "use strict";
+  const H = window.RuhsatHesap;
+  const CFG = window.APP_CONFIG || {};
+  const DURUMLAR = ["Başvuru", "Onaylandı", "Kazı sürüyor", "Tamamlandı", "İptal"];
+  const ODEME_TIPLERI = ["Toplu Nakit", "Kredi Nakit", "Teminat Nakit", "Toplu Teminat"];
+  const ALAN_TEXT = ["ruhsat_no", "yps_no", "birim_no", "talep_no", "kurum_adi", "kurum_birimi", "kurum_yetkili", "kurum_yetkili_unvan", "ruhsat_tipi", "durum", "ilce", "mahalle", "cadde_sokak", "bina", "kazi_nedeni", "guzergah", "bolge_sorumlusu", "form_notu", "notlar", "nakit_odeme_tipi", "teminat_odeme_tipi"];
+  const ALAN_TARIH = ["kayit_tarihi", "basvuru_tarihi", "baslangic", "bitis"];
+  const TAAHHUT_METNI = "Bu uygulamayı yalnızca AYBİS sistemine erişim sağlanamadığı için kullandığımı; bu uygulama üzerinden yaptığım ruhsat başvurusunu AYBİS'e erişim sağlandığında AYBİS'e de gireceğimi; aksi halde bu uygulamaya girilen bilgilerin geçersiz sayılacağını ve kazı yapılan alanda ruhsatsız çalışma nedeniyle cezai işlem uygulanacağını okudum, anladım ve kabul ediyorum.";
+  const TIPLER = ["Normal", "Acil", "Abone bağlantısı", "Yatay delgi"];
+  const BUCKET = "ruhsat-dosyalari";
+  const AYAR_ETIKET = {
+    zayiat_orani: "Malzeme zayiat oranı", harc_orani: "Harç oranı",
+    k1_ust: "Kontrollük 1. kademe üst sınır (m)", k1: "Kontrollük 1. kademe (TL)",
+    k2_ust: "Kontrollük 2. kademe üst sınır (m)", k2: "Kontrollük 2. kademe (TL)",
+    k3_baz: "Kontrollük 100 m üstü baz (TL)", k3_birim: "Kontrollük 100 m üstü metre başı (TL)"
+  };
+
+  const AYAR_METIN = {
+    kurum_basligi: "Form başlığı (kime)", mudurluk: "Müdürlük adı",
+    ruhsat_sefi: "Ruhsat şefi (ad soyad)", mudur_yardimcisi: "Müdür yardımcısı (ad soyad)", mudur: "Müdür (ad soyad)"
+  };
+  const KOORDINATLAR = {
+    "EPSG:5254": ["ITRF96 / 3° TM30 (İstanbul geneli)", "+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"],
+    "EPSG:5253": ["ITRF96 / 3° TM27", "+proj=tmerc +lat_0=0 +lon_0=27 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"],
+    "EPSG:5255": ["ITRF96 / 3° TM33", "+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"],
+    "EPSG:2320": ["ED50 / 3° TM30", "+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs"],
+    "EPSG:4326": ["WGS84 enlem/boylam (derece)", "+proj=longlat +datum=WGS84 +no_defs"]
+  };
+
+  // ---------- yardımcılar ----------
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const tl = (x) => (Number(x) || 0).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const sayi = (x) => (Number(x) || 0).toLocaleString("tr-TR", { maximumFractionDigits: 2 });
+  const tarih = (d) => (d ? new Date(d + "T00:00:00").toLocaleDateString("tr-TR") : "");
+  const bugun = () => new Date().toISOString().slice(0, 10);
+  const guvenliLink = (u) => (/^https:\/\//i.test(u || "") ? u : "");
+  function bildir(m, hata) {
+    const b = $("#bildirim"); b.textContent = m; b.className = "bildirim" + (hata ? " hata" : ""); b.hidden = false;
+    clearTimeout(bildir.t); bildir.t = setTimeout(() => (b.hidden = true), 3500);
+  }
+  function sablon(id) { const e = $("#ekran"); e.innerHTML = ""; e.appendChild($("#" + id).content.cloneNode(true)); return e; }
+  const dosyaAdi = (ad) => Date.now() + "_" + ad.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/ı/g, "i").replace(/[^A-Za-z0-9._-]+/g, "_");
+
+  // ---------- veri katmanı: Supabase veya deneme (localStorage) ----------
+  function supabaseArka() {
+    const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
+    const kontrol = ({ data, error }) => { if (error) throw error; return data; };
+    return {
+      demo: false,
+      async oturum() { const { data } = await sb.auth.getSession(); return data.session ? data.session.user.email : null; },
+      async giris(e, s) { const { error } = await sb.auth.signInWithPassword({ email: e, password: s }); if (error) throw error; },
+      async cikis() { await sb.auth.signOut(); },
+      async profil() {
+        const { data: u } = await sb.auth.getUser();
+        if (!u || !u.user) return null;
+        return kontrol(await sb.from("kullanicilar").select("rol, kurum_adi").eq("id", u.user.id).maybeSingle());
+      },
+      async taahhutKaydet(email, kurum) { kontrol(await sb.from("taahhutler").insert({ email, kurum_adi: kurum, metin: TAAHHUT_METNI })); },
+      async ruhsatlar() { return kontrol(await sb.from("ruhsatlar").select("*").order("created_at", { ascending: false })); },
+      async ruhsat(id) { return kontrol(await sb.from("ruhsatlar").select("*").eq("id", id).single()); },
+      async ruhsatKaydet(r) {
+        if (r.id) { const id = r.id; const k = Object.assign({}, r); delete k.id; return kontrol(await sb.from("ruhsatlar").update(k).eq("id", id).select().single()); }
+        return kontrol(await sb.from("ruhsatlar").insert(r).select().single());
+      },
+      async ruhsatSil(id) {
+        const d = await this.dosyalar(id);
+        if (d.length) await sb.storage.from(BUCKET).remove(d.map((x) => id + "/" + x.ad));
+        kontrol(await sb.from("ruhsatlar").delete().eq("id", id));
+      },
+      async pozlar() { return kontrol(await sb.from("poz_fiyatlari").select("*").order("sira")); },
+      async pozlarKaydet(list) {
+        for (const p of list) {
+          const k = { sira: p.sira, ad: p.ad, birim_fiyat: p.birim_fiyat, tur: p.tur, zayiat: p.zayiat, aktif: p.aktif };
+          if (p.id) kontrol(await sb.from("poz_fiyatlari").update(k).eq("id", p.id));
+          else kontrol(await sb.from("poz_fiyatlari").insert(k));
+        }
+      },
+      async ayarlar() { const d = kontrol(await sb.from("ayarlar").select("deger").eq("id", 1).maybeSingle()); return d ? d.deger : {}; },
+      async ayarKaydet(a) { kontrol(await sb.from("ayarlar").upsert({ id: 1, deger: a })); },
+      async dosyalar(id) {
+        const d = kontrol(await sb.storage.from(BUCKET).list(id, { limit: 500, sortBy: { column: "created_at", order: "desc" } }));
+        return d.filter((x) => x.name && x.id).map((x) => ({ ad: x.name, boyut: x.metadata ? x.metadata.size : 0, tip: x.metadata ? x.metadata.mimetype : "" }));
+      },
+      async dosyaYukle(id, file) { kontrol(await sb.storage.from(BUCKET).upload(id + "/" + dosyaAdi(file.name), file, { contentType: file.type || "application/octet-stream" })); },
+      async dosyaUrl(id, ad) { const d = kontrol(await sb.storage.from(BUCKET).createSignedUrl(id + "/" + ad, 3600)); return d.signedUrl; },
+      async dosyaSil(id, ad) { kontrol(await sb.storage.from(BUCKET).remove([id + "/" + ad])); }
+    };
+  }
+
+  function demoArka() {
+    const oku = (k, v) => { try { return JSON.parse(localStorage.getItem("kr_" + k)) ?? v; } catch (e) { return v; } };
+    const yaz = (k, v) => localStorage.setItem("kr_" + k, JSON.stringify(v));
+    const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+    return {
+      demo: true,
+      async oturum() { return oku("oturum", null); },
+      async giris(e, s, tur) { yaz("oturum", e); yaz("profil", { rol: tur || "ibb", kurum_adi: tur === "kurum" ? "DENEME KURUMU" : null }); },
+      async cikis() { localStorage.removeItem("kr_oturum"); },
+      async profil() { return oku("profil", { rol: "ibb", kurum_adi: null }); },
+      async taahhutKaydet(email, kurum) { const l = oku("taahhutler", []); l.push({ email, kurum, metin: TAAHHUT_METNI, zaman: new Date().toISOString() }); yaz("taahhutler", l); },
+      async ruhsatlar() { return oku("ruhsatlar", []).sort((a, b) => (b.created_at > a.created_at ? 1 : -1)); },
+      async ruhsat(id) { return oku("ruhsatlar", []).find((r) => r.id === id); },
+      async ruhsatKaydet(r) {
+        const l = oku("ruhsatlar", []);
+        if (r.id) { const i = l.findIndex((x) => x.id === r.id); l[i] = Object.assign({}, l[i], r); yaz("ruhsatlar", l); return l[i]; }
+        const y = Object.assign({ id: uuid(), created_at: new Date().toISOString() }, r); l.push(y); yaz("ruhsatlar", l); return y;
+      },
+      async ruhsatSil(id) { yaz("ruhsatlar", oku("ruhsatlar", []).filter((r) => r.id !== id)); localStorage.removeItem("kr_dosya_" + id); },
+      async pozlar() { return oku("pozlar", null) || H.VARSAYILAN_POZLAR.map((p, i) => Object.assign({ id: i + 1 }, p)); },
+      async pozlarKaydet(list) { let m = 0; list.forEach((p) => (m = Math.max(m, p.id || 0))); yaz("pozlar", list.map((p) => (p.id ? p : Object.assign({}, p, { id: ++m })))); },
+      async ayarlar() { return oku("ayarlar", {}); },
+      async ayarKaydet(a) { yaz("ayarlar", a); },
+      async dosyalar(id) { return oku("dosya_" + id, []).map((d) => ({ ad: d.ad, boyut: d.boyut, tip: d.tip })); },
+      async dosyaYukle(id, file) {
+        const url = await new Promise((ok, red) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = red; fr.readAsDataURL(file); });
+        const l = oku("dosya_" + id, []); l.unshift({ ad: dosyaAdi(file.name), boyut: file.size, tip: file.type, url });
+        try { yaz("dosya_" + id, l); } catch (e) { throw new Error("Deneme modunda tarayıcı hafızası doldu. Büyük dosyalar Supabase kurulumundan sonra yüklenebilir."); }
+      },
+      async dosyaUrl(id, ad) { const d = oku("dosya_" + id, []).find((x) => x.ad === ad); return d ? d.url : ""; },
+      async dosyaSil(id, ad) { yaz("dosya_" + id, oku("dosya_" + id, []).filter((x) => x.ad !== ad)); }
+    };
+  }
+
+  const db = CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase ? supabaseArka() : demoArka();
+  let KULLANICI = null, PROFIL = null, POZLAR = [], AYAR = {};
+  const kurumMu = () => PROFIL && PROFIL.rol === "kurum";
+
+  const hesapAyar = (muaf) => (muaf ? Object.assign({}, AYAR, { harc_orani: 0 }) : AYAR);
+
+  async function veriYukle() {
+    POZLAR = await db.pozlar();
+    AYAR = Object.assign({}, H.VARSAYILAN_AYAR, { koordinat: "EPSG:5254", mudurluk: "ALTYAPI KOORDİNASYON ŞUBE MÜDÜRLÜĞÜ", kurum_basligi: "BÜYÜKŞEHİR BELEDİYE BAŞKANLIĞINA" }, await db.ayarlar());
+  }
+
+  // ---------- giriş ----------
+  function girisEkrani() {
+    $("#menu").hidden = true;
+    sablon("t-giris");
+    $("#girisForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target; $("#girisHata").textContent = "";
+      const tur = f.tur.value;
+      try { await db.giris(f.email.value.trim(), f.sifre.value, tur); }
+      catch (err) { $("#girisHata").textContent = "Giriş yapılamadı: e-posta veya şifre hatalı."; return; }
+      let pr = null;
+      try { pr = await db.profil(); } catch (err) { /* aşağıda ele alınır */ }
+      if (!pr) { await db.cikis(); $("#girisHata").textContent = "Hesabınıza yetki tanımlanmamış. Altyapı Koordinasyon ile iletişime geçin."; return; }
+      if (pr.rol !== tur) { await db.cikis(); $("#girisHata").textContent = pr.rol === "kurum" ? "Bu hesap bir kurum hesabıdır. 'Kurum' seçerek giriş yapın." : "Bu hesap İBB personel hesabıdır. 'İBB personeli' seçerek giriş yapın."; return; }
+      sessionStorage.removeItem("kr_taahhut");
+      await basla();
+    };
+  }
+
+  // ---------- kurum taahhüdü ----------
+  function taahhutEkrani() {
+    $("#menu").hidden = true;
+    sablon("t-taahhut");
+    $("#taahhutKurum").textContent = (PROFIL.kurum_adi || "") + " · " + KULLANICI;
+    $("#taahhutMetin").textContent = TAAHHUT_METNI;
+    $("#taahhutKabul").onchange = (e) => ($("#taahhutDevam").disabled = !e.target.checked);
+    $("#taahhutVazgec").onclick = async () => { await db.cikis(); KULLANICI = null; girisEkrani(); };
+    $("#taahhutDevam").onclick = async () => {
+      $("#taahhutDevam").disabled = true;
+      try { await db.taahhutKaydet(KULLANICI, PROFIL.kurum_adi); }
+      catch (e) { bildir("Taahhüt kaydedilemedi: " + e.message, true); $("#taahhutDevam").disabled = false; return; }
+      sessionStorage.setItem("kr_taahhut", KULLANICI);
+      basla();
+    };
+  }
+
+  // ---------- liste ----------
+  function sureDurumu(r) {
+    if (!r.bitis || r.durum === "Tamamlandı" || r.durum === "İptal") return "";
+    const fark = Math.round((new Date(r.bitis) - new Date(bugun())) / 86400000);
+    if (fark < 0) return '<span class="etiket kirmizi">Süresi geçti</span>';
+    if (fark <= 3) return '<span class="etiket turuncu">' + fark + " gün kaldı</span>";
+    return "";
+  }
+
+  // Nakit kısım = kontrollük + irat + harç + zayiat; teminat ayrı
+  const nakitTutar = (t) => (Number(t.kontrolluk) || 0) + (Number(t.irat) || 0) + (Number(t.harc) || 0) + (Number(t.zayiat) || 0);
+  function odemeEksik(r) {
+    const t = r.toplamlar || {};
+    return (nakitTutar(t) > 0 && !r.nakit_alindi) || ((Number(t.teminat) || 0) > 0 && !r.teminat_alindi);
+  }
+  function odemeEtiket(r) {
+    const t = r.toplamlar || {}, e = [];
+    if (nakitTutar(t) > 0) e.push(r.nakit_alindi ? '<span class="etiket yesil">Nakit alındı</span>' : '<span class="etiket kirmizi">Nakit alınmadı</span>');
+    if ((Number(t.teminat) || 0) > 0) e.push(r.teminat_alindi ? '<span class="etiket yesil">Teminat alındı</span>' : '<span class="etiket kirmizi">Teminat alınmadı</span>');
+    return e.join(" ");
+  }
+
+  async function listeEkrani() {
+    sablon("t-liste");
+    const sel = $("#durumFiltre");
+    DURUMLAR.forEach((d) => sel.add(new Option(d, d)));
+    sel.add(new Option("Ödemesi alınmamış", "_odenmedi"));
+    $("#yeni").onclick = () => git("#/ruhsat/yeni");
+    let hepsi = [];
+    try { hepsi = await db.ruhsatlar(); } catch (e) { bildir("Kayıtlar yüklenemedi: " + e.message, true); }
+    datalistDoldur(hepsi);
+    $("#excel").onclick = () => excelAktar(hepsi);
+    const ciz = () => {
+      const q = $("#ara").value.toLocaleLowerCase("tr-TR"), d = sel.value;
+      const l = hepsi.filter((r) => (!d || r.durum === d || (d === "_odenmedi" && odemeEksik(r))) &&
+        (!q || [r.ruhsat_no, r.kurum_adi, r.guzergah, r.ruhsat_tipi].join(" ").toLocaleLowerCase("tr-TR").includes(q)));
+      const top = l.reduce((s, r) => s + (Number((r.toplamlar || {}).toplam) || 0), 0);
+      $("#ozet").textContent = l.length + " ruhsat · Toplam tutar: " + tl(top) + " TL";
+      $("#liste").innerHTML = l.length ? l.map((r) => `
+        <a class="kayit" href="#/ruhsat/${esc(r.id)}">
+          <div class="k-ust"><b>${esc(r.ruhsat_no || "(no yok)")}</b> <span class="etiket">${esc(r.durum || "")}</span> ${sureDurumu(r)} ${odemeEtiket(r)}</div>
+          <div>${esc(r.kurum_adi || "")}${r.ruhsat_tipi ? " · " + esc(r.ruhsat_tipi) : ""}</div>
+          <div class="kucuk">${esc((r.guzergah || "").slice(0, 120))}</div>
+          <div class="kucuk">${r.baslangic ? "Kazı: " + tarih(r.baslangic) + " - " + tarih(r.bitis) + " · " : ""}Metraj: ${sayi((r.toplamlar || {}).metraj)} m² · Toplam: ${tl((r.toplamlar || {}).toplam)} TL</div>
+        </a>`).join("") : '<p class="bos">Kayıt yok.</p>';
+    };
+    $("#ara").oninput = ciz; sel.onchange = ciz; ciz();
+  }
+
+  function datalistDoldur(l) {
+    const kurumlar = [...new Set(l.map((r) => r.kurum_adi).filter(Boolean))].sort();
+    const tipler = [...new Set(TIPLER.concat(l.map((r) => r.ruhsat_tipi).filter(Boolean)))];
+    $("#kurumlar").innerHTML = kurumlar.map((k) => `<option value="${esc(k)}">`).join("");
+    $("#tipler").innerHTML = tipler.map((k) => `<option value="${esc(k)}">`).join("");
+  }
+
+  // ---------- ruhsat formu ----------
+  async function formEkrani(id) {
+    sablon("t-form");
+    const f = $("#ruhsatForm");
+    DURUMLAR.forEach((d) => f.durum.add(new Option(d, d)));
+    [f.nakit_odeme_tipi, f.teminat_odeme_tipi].forEach((s) => { s.add(new Option("Seçin...", "")); ODEME_TIPLERI.forEach((o) => s.add(new Option(o, o))); });
+    $("#geri").onclick = () => git("#/");
+    let r = { durum: "Başvuru", basvuru_tarihi: bugun(), kalemler: [] };
+    if (id !== "yeni") {
+      try { r = await db.ruhsat(id); } catch (e) { r = null; }
+      if (!r) { bildir("Ruhsat bulunamadı", true); return git("#/"); }
+    }
+    try { datalistDoldur(await db.ruhsatlar()); } catch (e) { /* önemli değil */ }
+    $("#formBaslik").textContent = r.id ? "Ruhsat " + (r.ruhsat_no || "") : "Yeni ruhsat";
+    ALAN_TEXT.concat(ALAN_TARIH, ["transe_uzunlugu"])
+      .forEach((k) => { if (f[k]) f[k].value = r[k] ?? ""; });
+    f.nakit_alindi.checked = !!r.nakit_alindi; f.teminat_alindi.checked = !!r.teminat_alindi; f.harc_muaf.checked = !!r.harc_muaf;
+    if (r.id) $("#kayitBilgi").textContent = "Oluşturan: " + (r.olusturan || "-") + " · Son güncelleyen: " + (r.guncelleyen || "-") + (r.updated_at ? " (" + new Date(r.updated_at).toLocaleString("tr-TR") + ")" : "");
+    $("#sil").hidden = !r.id;
+    if (kurumMu()) {
+      f.kurum_adi.value = PROFIL.kurum_adi || ""; f.kurum_adi.readOnly = true;
+      f.durum.disabled = true;
+      if (r.id && r.durum !== "Başvuru") {
+        $$("input, select, textarea, button", f).forEach((el) => { if (el.id !== "yazdir") el.disabled = true; });
+        ["#cizBasla", "#cizTemizle", "#kalemEkle"].forEach((s) => { const b = $(s); if (b) b.disabled = true; });
+        const not = document.createElement("p"); not.className = "salt-okunur-not";
+        not.textContent = "Bu ruhsat '" + r.durum + "' durumunda. Değişiklik için Altyapı Koordinasyon ile iletişime geçin.";
+        f.prepend(not);
+      }
+    }
+
+    const tbody = $("#kalemler");
+    const pozSecenek = (secili) => {
+      const aktif = POZLAR.filter((p) => p.aktif !== false);
+      let h = '<option value="">YFZ seçin...</option>' + aktif.map((p) => `<option value="${esc(p.ad)}"${p.ad === secili ? " selected" : ""}>${esc(p.ad)} (${sayi(p.birim_fiyat)} TL)</option>`).join("");
+      if (secili && !aktif.some((p) => p.ad === secili)) h += `<option value="${esc(secili)}" selected>${esc(secili)}</option>`;
+      return h;
+    };
+    const satirEkle = (k) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td><select class="poz">${pozSecenek(k && k.poz_ad)}</select></td>
+        <td><input class="boy" inputmode="decimal" value="${esc(k ? k.boy : "")}"></td>
+        <td><input class="en" inputmode="decimal" value="${esc(k ? k.en : "")}"></td>
+        <td class="metraj sag"></td><td class="tem sag"></td><td class="irat sag"></td><td class="zay sag"></td>
+        <td><button type="button" class="kaldir" title="Satırı sil">✕</button></td>`;
+      // Kayıtlı satırın, kaydedildiği andaki fiyat bilgisini koru
+      if (k) tr.dataset.kayit = JSON.stringify({ poz_ad: k.poz_ad, birim_fiyat: k.birim_fiyat, tur: k.tur, zayiat: k.zayiat });
+      $(".poz", tr).onchange = () => { delete tr.dataset.kayit; guncelle(); };
+      $(".kaldir", tr).onclick = () => { tr.remove(); guncelle(); };
+      tbody.appendChild(tr);
+    };
+    const kalemleriOku = () => $$("tr", tbody).map((tr) => {
+      const ad = $(".poz", tr).value; if (!ad) return null;
+      const eski = tr.dataset.kayit ? JSON.parse(tr.dataset.kayit) : null;
+      const p = eski && eski.poz_ad === ad ? eski : POZLAR.find((x) => x.ad === ad);
+      if (!p) return null;
+      return { poz_ad: ad, birim_fiyat: Number(p.birim_fiyat), tur: p.tur, zayiat: !!p.zayiat, boy: H.n($(".boy", tr).value), en: H.n($(".en", tr).value) };
+    });
+    const guncelle = () => {
+      const kal = kalemleriOku();
+      const sonuc = H.hesapla(kal.filter(Boolean), f.transe_uzunlugu.value, hesapAyar(f.harc_muaf.checked));
+      let j = 0;
+      $$("tr", tbody).forEach((tr, i) => {
+        const s = kal[i] ? sonuc.satirlar[j++] : null;
+        $(".metraj", tr).textContent = s ? sayi(s.metraj) : "";
+        $(".tem", tr).textContent = s && s.teminat ? tl(s.teminat) : "";
+        $(".irat", tr).textContent = s && s.irat ? tl(s.irat) : "";
+        $(".zay", tr).textContent = s && s.zayiat ? tl(s.zayiat) : "";
+      });
+      const t = sonuc.toplam;
+      const uyari = !H.n(f.transe_uzunlugu.value) && kal.some(Boolean) ? '<p class="hata">Kontrollük bedeli için tranşe uzunluğunu girin.</p>' : "";
+      $("#toplamlar").innerHTML = `${uyari}<table>
+        <tr><td>Toplam metraj</td><td class="sag">${sayi(t.metraj)} m²</td></tr>
+        <tr><td>Teminat</td><td class="sag">${tl(t.teminat)} TL</td></tr>
+        <tr><td>İrat</td><td class="sag">${tl(t.irat)} TL</td></tr>
+        <tr><td>Malzeme zayiat (yıpranma)</td><td class="sag">${tl(t.zayiat)} TL</td></tr>
+        <tr><td>Harç bedeli</td><td class="sag">${tl(t.harc)} TL</td></tr>
+        <tr><td>Kontrollük hizmeti</td><td class="sag">${tl(t.kontrolluk)} TL</td></tr>
+        <tr class="genel"><td>TOPLAM</td><td class="sag">${tl(t.toplam)} TL</td></tr></table>`;
+      $("#nakitTutar").textContent = tl(nakitTutar(t)) + " TL";
+      $("#teminatTutar").textContent = tl(t.teminat) + " TL";
+      return sonuc;
+    };
+    // kurum görüşleri
+    const gb = $("#gorusler");
+    const gorusSatir = (g) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td><input class="g-kurum"></td><td><textarea class="g-gorus" rows="2"></textarea></td><td><input class="g-yetkili"></td><td><button type="button" class="kaldir">✕</button></td>`;
+      $(".g-kurum", tr).value = (g && g.kurum) || ""; $(".g-gorus", tr).value = (g && g.gorus) || ""; $(".g-yetkili", tr).value = (g && g.yetkili) || "";
+      $(".kaldir", tr).onclick = () => tr.remove();
+      gb.appendChild(tr);
+    };
+    const gorusleriOku = () => $$("tr", gb).map((tr) => ({ kurum: $(".g-kurum", tr).value.trim(), gorus: $(".g-gorus", tr).value.trim(), yetkili: $(".g-yetkili", tr).value.trim() })).filter((g) => g.kurum || g.gorus);
+    (r.gorusler || []).forEach(gorusSatir);
+    $("#gorusEkle").onclick = () => gorusSatir();
+
+    // harita
+    const harita = haritaKur(r, (m) => {
+      const yeni = String(Math.round(m * 100) / 100), eski = f.transe_uzunlugu.value.trim();
+      if (!m || eski === yeni) return;
+      if (eski && !window.confirm("Tranşe uzunluğu çizime göre " + sayi(m) + " m olarak güncellensin mi? (Şu an: " + eski + " m)")) return;
+      f.transe_uzunlugu.value = yeni; guncelle();
+    });
+
+    (r.kalemler || []).forEach(satirEkle);
+    if (!(r.kalemler || []).length) satirEkle();
+    $("#kalemEkle").onclick = () => { satirEkle(); };
+    f.oninput = guncelle; f.onchange = guncelle;
+    guncelle();
+
+    $("#yazdir").onclick = async () => {
+      const g = Object.assign({}, r);
+      ALAN_TEXT.forEach((k) => (g[k] = f[k].value.trim()));
+      ALAN_TARIH.forEach((k) => (g[k] = f[k].value));
+      g.transe_uzunlugu = f.transe_uzunlugu.value; g.gorusler = gorusleriOku(); g.harc_muaf = f.harc_muaf.checked;
+      let projeUrl = "";
+      if (r.id && r.proje_dosya) { try { projeUrl = await db.dosyaUrl(r.id, r.proje_dosya); } catch (e) { /* görselsiz yazdır */ } }
+      formuYazdir(g, guncelle(), projeUrl);
+    };
+
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const sonuc = guncelle();
+      const kayit = {};
+      ALAN_TEXT.forEach((k) => (kayit[k] = f[k].value.trim() || null));
+      kayit.nakit_alindi = f.nakit_alindi.checked; kayit.teminat_alindi = f.teminat_alindi.checked; kayit.harc_muaf = f.harc_muaf.checked;
+      kayit.gorusler = gorusleriOku();
+      kayit.cizim = harita ? harita.cizim() : (r.cizim || null);
+      ALAN_TARIH.forEach((k) => (kayit[k] = f[k].value || null));
+      kayit.transe_uzunlugu = f.transe_uzunlugu.value.trim() ? H.n(f.transe_uzunlugu.value) : null;
+      kayit.kalemler = kalemleriOku().filter(Boolean);
+      kayit.toplamlar = sonuc.toplam;
+      kayit.guncelleyen = KULLANICI;
+      kayit.updated_at = new Date().toISOString();
+      if (r.id) kayit.id = r.id; else kayit.olusturan = KULLANICI;
+      const btn = $("button[type=submit]", f); btn.disabled = true;
+      try {
+        const y = await db.ruhsatKaydet(kayit);
+        bildir("Kaydedildi");
+        if (!r.id) return git("#/ruhsat/" + encodeURIComponent(y.id));
+        r = y; formEkrani(r.id);
+      } catch (err) { bildir("Kaydedilemedi: " + err.message, true); }
+      finally { btn.disabled = false; }
+    };
+    $("#sil").onclick = async () => {
+      if (!r.id || !window.confirm("Bu ruhsat ve tüm dosyaları silinsin mi?")) return;
+      try { await db.ruhsatSil(r.id); bildir("Silindi"); git("#/"); } catch (err) { bildir("Silinemedi: " + err.message, true); }
+    };
+
+    if (r.id) {
+      $("#dosyaNot").hidden = true; $("#dosyaEkle").hidden = false;
+      const yukle = async (ev) => {
+        const files = Array.from(ev.target.files || []); ev.target.value = "";
+        for (const file of files) {
+          bildir(file.name + " yükleniyor...");
+          try { await db.dosyaYukle(r.id, file); } catch (err) { bildir(file.name + " yüklenemedi: " + err.message, true); }
+        }
+        dosyaListesi(r, harita);
+        if (files.length) bildir("Yükleme bitti");
+      };
+      $("#foto").onchange = yukle; $("#dosya").onchange = yukle;
+      dosyaListesi(r, harita);
+    }
+  }
+
+  async function dosyaListesi(r, harita) {
+    const id = r.id;
+    const kap = $("#dosyalar"); if (!kap) return;
+    let l = [];
+    try { l = await db.dosyalar(id); } catch (e) { kap.textContent = "Dosyalar yüklenemedi: " + e.message; return; }
+    if (!l.length) { kap.innerHTML = '<p class="bos">Henüz dosya yok.</p>'; return; }
+    kap.innerHTML = "";
+    if (harita) harita.dxfTemizle();
+    for (const d of l) {
+      const resim = /^image\//.test(d.tip || "") || /\.(jpe?g|png|gif|webp|heic)$/i.test(d.ad);
+      const kart = document.createElement("div"); kart.className = "dosya";
+      const gorunen = d.ad.replace(/^\d+_/, "");
+      kart.innerHTML = `<div class="onizleme">${resim ? "" : '<span class="uzanti"></span>'}</div><div class="ad"></div>
+        <div class="dugmeler"><button type="button" class="ikincil ac">Aç / indir</button>${resim ? '<button type="button" class="ikincil proje">Forma koy</button>' : ""}<button type="button" class="tehlike sil">Sil</button></div>`;
+      if (resim && r.proje_dosya === d.ad) { const b = $(".proje", kart); b.textContent = "✓ Formda"; b.disabled = true; }
+      if (resim) $(".proje", kart).onclick = async () => {
+        try { const y = await db.ruhsatKaydet({ id, proje_dosya: d.ad }); r.proje_dosya = y.proje_dosya; bildir("Bu görsel ruhsat formunda proje olarak basılacak"); dosyaListesi(r, harita); }
+        catch (e) { bildir("Kaydedilemedi: " + e.message, true); }
+      };
+      if (harita && /\.dxf$/i.test(d.ad)) db.dosyaUrl(id, d.ad).then((u) => fetch(u)).then((x) => x.text()).then((t) => harita.dxfEkle(t, gorunen)).catch((e) => bildir(gorunen + " haritada gösterilemedi: " + e.message, true));
+      $(".ad", kart).textContent = gorunen + (d.boyut ? " (" + Math.ceil(d.boyut / 1024) + " KB)" : "");
+      if (!resim) $(".uzanti", kart).textContent = (gorunen.split(".").pop() || "").toUpperCase();
+      if (resim) db.dosyaUrl(id, d.ad).then((u) => { const img = new Image(); img.src = u; img.alt = gorunen; $(".onizleme", kart).appendChild(img); }).catch(() => {});
+      $(".ac", kart).onclick = async () => {
+        try {
+          const u = await db.dosyaUrl(id, d.ad);
+          const a = document.createElement("a"); a.href = u; a.download = gorunen; a.target = "_blank"; a.rel = "noopener"; document.body.appendChild(a); a.click(); a.remove();
+        } catch (e) { bildir("Açılamadı: " + e.message, true); }
+      };
+      $(".sil", kart).onclick = async () => {
+        if (!window.confirm(gorunen + " silinsin mi?")) return;
+        try { await db.dosyaSil(id, d.ad); dosyaListesi(r, harita); } catch (e) { bildir("Silinemedi: " + e.message, true); }
+      };
+      kap.appendChild(kart);
+    }
+  }
+
+  // ---------- harita ----------
+  function haritaKur(r, uzunlukDegisti) {
+    const kap = $("#harita");
+    if (!window.L || !kap) { if (kap) kap.textContent = "Harita yüklenemedi."; return null; }
+    const map = L.map(kap).setView([41.015, 28.98], 11);
+    const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap katkıcıları" }).addTo(map);
+    const uydu = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "© Esri" });
+    L.control.layers({ "Harita": osm, "Uydu": uydu }).addTo(map);
+    setTimeout(() => map.invalidateSize(), 200);
+
+    let parcalar = (r.cizim && Array.isArray(r.cizim.parcalar)) ? r.cizim.parcalar.map((p) => p.slice()) : [];
+    let aktif = null; // çizilmekte olan parça
+    const cizimKatmani = L.layerGroup().addTo(map);
+    const dxfKatmani = L.featureGroup().addTo(map);
+    const uzunluk = () => parcalar.concat(aktif ? [aktif] : []).reduce((t, p) => {
+      for (let i = 1; i < p.length; i++) t += map.distance(p[i - 1], p[i]); return t; }, 0);
+    const ciz = () => {
+      cizimKatmani.clearLayers();
+      parcalar.forEach((p) => L.polyline(p, { color: "#d62828", weight: 5 }).addTo(cizimKatmani));
+      if (aktif) { L.polyline(aktif, { color: "#d62828", weight: 4, dashArray: "6 6" }).addTo(cizimKatmani); aktif.forEach((pt) => L.circleMarker(pt, { radius: 4, color: "#d62828" }).addTo(cizimKatmani)); }
+      const m = uzunluk();
+      $("#cizBilgi").textContent = m ? "Çizilen uzunluk: " + sayi(m) + " m" : "";
+      return m;
+    };
+    const butonlar = (cizimde) => { $("#cizBasla").hidden = cizimde; $("#cizGeri").hidden = !cizimde; $("#cizBitir").hidden = !cizimde; kap.classList.toggle("cizimde", cizimde); };
+    map.on("click", (e) => { if (!aktif) return; aktif.push([+e.latlng.lat.toFixed(7), +e.latlng.lng.toFixed(7)]); ciz(); });
+    $("#cizBasla").onclick = () => { aktif = []; butonlar(true); bildir("Haritada güzergah boyunca noktalara tıklayın, bitince 'Çizimi bitir'e basın."); };
+    $("#cizGeri").onclick = () => { if (aktif) { aktif.pop(); ciz(); } };
+    $("#cizBitir").onclick = () => { if (aktif && aktif.length > 1) parcalar.push(aktif); aktif = null; butonlar(false); uzunlukDegisti(ciz()); };
+    $("#cizTemizle").onclick = () => { if (!parcalar.length && !aktif) return; if (!window.confirm("Çizilen güzergah silinsin mi?")) return; parcalar = []; aktif = null; butonlar(false); ciz(); };
+    ciz();
+    if (parcalar.length) map.fitBounds(L.latLngBounds([].concat(...parcalar)).pad(0.3));
+
+    const donustur = (x, y) => {
+      const kod = AYAR.koordinat || "EPSG:5254";
+      if (kod === "EPSG:4326") return [y, x];
+      if (x > y) { const t = x; x = y; y = t; } // Saga/yukarı sırası ters girilmişse düzelt
+      const [lng, lat] = proj4(KOORDINATLAR[kod][1], "EPSG:4326", [x, y]);
+      return [lat, lng];
+    };
+    return {
+      cizim: () => (parcalar.length ? { parcalar, uzunluk: Math.round(uzunluk() * 100) / 100 } : null),
+      dxfTemizle: () => dxfKatmani.clearLayers(),
+      dxfEkle(metin, ad) {
+        if (!window.DxfParser || !window.proj4) throw new Error("DXF okuyucu yüklenemedi");
+        const dxf = new DxfParser().parseSync(metin);
+        let adet = 0;
+        const cizgi = (pts) => { const ll = pts.map((v) => donustur(v.x, v.y)).filter((p) => isFinite(p[0]) && isFinite(p[1])); if (ll.length > 1) { L.polyline(ll, { color: "#1f6fd1", weight: 3 }).bindTooltip(ad).addTo(dxfKatmani); adet++; } };
+        (dxf.entities || []).forEach((en) => {
+          if ((en.type === "LWPOLYLINE" || en.type === "POLYLINE") && en.vertices) cizgi(en.shape || en.closed ? en.vertices.concat([en.vertices[0]]) : en.vertices);
+          else if (en.type === "LINE" && en.vertices) cizgi(en.vertices);
+          else if ((en.type === "POINT" || en.type === "INSERT") && (en.position)) { const p = donustur(en.position.x, en.position.y); if (isFinite(p[0])) { L.circleMarker(p, { radius: 2, color: "#1f6fd1" }).addTo(dxfKatmani); adet++; } }
+        });
+        if (!adet) throw new Error("çizgi bulunamadı");
+        const b = dxfKatmani.getBounds();
+        if (b.isValid()) {
+          const c = b.getCenter();
+          if (c.lat < 35 || c.lat > 43 || c.lng < 25 || c.lng > 45) bildir(ad + ": koordinatlar Türkiye dışına düşüyor. Ayarlar'dan koordinat sistemini kontrol edin.", true);
+          if (!parcalar.length) map.fitBounds(b.pad(0.2));
+        }
+      }
+    };
+  }
+
+  // ---------- ruhsat formu çıktısı ----------
+  function formuYazdir(r, sonuc, projeUrl) {
+    const t = sonuc.toplam, A = AYAR;
+    const v = (x) => esc(x || "");
+    const tlk = (x) => tl(x) + " ₺";
+    const kalemSatir = sonuc.satirlar.map((k) => `<tr><td>${v(k.poz_ad)}</td><td>${sayi(k.boy)}</td><td>${sayi(k.en)}</td><td>${sayi(k.metraj)}</td>
+      <td>${tlk(k.birim_fiyat)}</td><td>${k.zayiat ? tlk(k.birim_fiyat * H.n(A.zayiat_orani)) : "0 ₺"}</td><td>${tlk(k.teminat)}</td><td>${tlk(k.irat)}</td><td>${tlk(k.zayiat)}</td><td>${tlk(k.teminat + k.irat + k.zayiat)}</td></tr>`).join("");
+    const bosSatir = Array(Math.max(0, 5 - sonuc.satirlar.length)).fill('<tr class="bos-satir">' + "<td></td>".repeat(10) + "</tr>").join("");
+    const gorus = (r.gorusler || []).map((g) => `<tr><td class="kalin">${v(g.kurum)}</td><td>${v(g.gorus)}</td><td class="orta">${v(g.yetkili)}</td></tr>`).join("") +
+      Array(Math.max(0, 6 - (r.gorusler || []).length)).fill('<tr class="bos-satir"><td></td><td></td><td></td></tr>').join("");
+    const html = `
+<div class="belge sayfa">
+  <div class="b-sol">
+    <div class="b-kutu b-baslik">ALTYAPI KAZI RUHSAT FORMU</div>
+    <table class="b-tablo b-ust"><tr><th>RUHSAT NO</th><th>${v(A.mudurluk)}</th><th>YPS NUMARASI</th><th>BİRİM NUMARASI</th><th>KAYIT TARİHİ</th></tr>
+      <tr><td>${v(r.ruhsat_no)}</td><td></td><td>${v(r.yps_no)}</td><td>${v(r.birim_no)}</td><td>${tarih(r.kayit_tarihi)}</td></tr></table>
+    <table class="b-tablo"><tr><th>Talep Sahibi</th><td>${v(r.kurum_adi)}</td><th>Talep Tarihi</th><td>${tarih(r.basvuru_tarihi)}</td><th>Talep No</th><td>${v(r.talep_no)}</td><th>İLÇE</th><td>${v(r.ilce)}</td></tr></table>
+    <div class="b-kutu b-baslik2">${v(A.kurum_basligi)}</div>
+    <table class="b-tablo"><tr><th>MAHALLESİ</th><td>${v(r.mahalle)}</td><th>CADDE/SOKAK</th><td>${v(r.cadde_sokak)}</td></tr>
+      <tr><th>KAZI NEDENİ</th><td>${v(r.kazi_nedeni)}</td><th>BİNA</th><td>${v(r.bina)}</td></tr></table>
+    <div class="b-kutu b-proje"><b>Proje Ektedir</b>${projeUrl ? `<img src="${esc(projeUrl)}" alt="">` : `<div class="b-guz">${v(r.guzergah)}</div>`}</div>
+    <table class="b-tablo"><tr><td class="b-dilek">${v(r.kurum_birimi)}<br>Yukarıda boyutları ve yeri yazılı tranşenin açılması müsaadelerinize arz olunur.</td>
+      <td class="orta">İLGİLİ KURUM ADINA<br>${v(r.kurum_yetkili)}<br>${v(r.kurum_yetkili_unvan)}<br><br>İmza:</td></tr></table>
+    <div class="b-alt-baslik">RUHSAT BEDELİ HESAPLAMA MODÜLÜ</div>
+    <table class="b-tablo b-hesap"><tr><th>YFZ ADI</th><th>BOY</th><th>EN</th><th>METRAJ</th><th>BİRİM FİYATI</th><th>YIPRANMA BİRİM / ₺</th><th>TEMİNAT TUTAR</th><th>İRAT TUTAR</th><th>YIPRANMA TUTAR</th><th>TOPLAM TUTAR</th></tr>
+      ${kalemSatir}${bosSatir}
+      <tr class="kalin"><td colspan="3" class="sag">TOPLAM:</td><td>${sayi(r.transe_uzunlugu)} m</td><td></td><td></td><td>${tlk(t.teminat)}</td><td>${tlk(t.irat)}</td><td>${tlk(t.zayiat)}</td><td>${tlk(t.teminat + t.irat + t.zayiat)}</td></tr>
+      <tr class="kalin"><td colspan="9" class="sag">HARÇ BEDELİ</td><td>${tlk(t.harc)}</td></tr>
+      <tr class="kalin"><td colspan="9" class="sag">KONTROLLÜK HİZMETİ</td><td>${tlk(t.kontrolluk)}</td></tr>
+      <tr class="kalin"><td colspan="9" class="sag">TOPLAM RUHSAT BEDELİ</td><td>${tlk(t.toplam)}</td></tr></table>
+    <table class="b-tablo"><tr><th>Nakit kısım</th><td>${tlk(t.kontrolluk + t.irat + t.harc + t.zayiat)}${r.nakit_odeme_tipi ? " · " + v(r.nakit_odeme_tipi) : ""}</td><th>Teminat</th><td>${tlk(t.teminat)}${r.teminat_odeme_tipi ? " · " + v(r.teminat_odeme_tipi) : ""}</td></tr></table>
+  </div>
+  <div class="b-sag">
+    <table class="b-tablo"><tr><th rowspan="2">${v(A.mudurluk)}</th><th colspan="2">ÇIKIŞ SAYISI</th><th rowspan="2">ÇIKIŞ TARİHİ</th></tr>
+      <tr><td></td><th>BİRİM NUMARASI</th></tr><tr><td></td><td></td><td></td><td></td></tr></table>
+    <table class="b-tablo"><tr><td class="dikey">HAVALE</td><td>Aşağıdaki işlemlerin sırasıyla yapılmasını rica ederim.<br><b>${v(A.mudurluk)}</b><br>………./………./……………</td><td class="orta">BÖLGE SORUMLUSU<br><br>${v(r.bolge_sorumlusu)}</td></tr></table>
+    <table class="b-tablo b-gorus"><tr><th colspan="3">KURUM GÖRÜŞLERİ</th></tr>${gorus}</table>
+    <table class="b-tablo"><tr><td class="dikey">UYARILAR</td><td class="kalin kucuk-yazi">
+      1. Altyapı kazı çalışmalarına başlamadan önce mutlaka İGDAŞ 187 Doğalgaz Acil Çağrı Merkezinin aranması,<br>
+      2. Altyapı kazı çalışmasının, yapılacağı güzergâhta bulunan mevcut altyapı tesislerine zarar verilmeden yapılması kaydıyla iş bu altyapı tesis çalışmasına ruhsat verilmiştir.<br>
+      3. Bu form AYBİS erişim kesintisi sırasında düzenlenmiştir; ıslak imzalı olarak geçerlidir.</td></tr></table>
+    <table class="b-tablo"><tr><td class="dikey" rowspan="3">${v(A.mudurluk)}<br>RUHSAT KOMİSYONU</td><td colspan="3" class="b-not">${v(r.form_notu).replace(/\n/g, "<br>")}<br><br>Yapılan teknik inceleme neticesinde;<br>
+      Yukarıda boyut ve yeri belirlenmiş olan tranşe <b>${tarih(r.baslangic) || "………./………./……………"}</b> tarihi ile <b>${tarih(r.bitis) || "………./………./……………"}</b> tarihleri arasında kurumlar arası protokolle belirlenen kurallara uygun olarak açılabilir.</td></tr>
+      <tr><th>BÖLGE SORUMLUSU</th><th>RUHSAT ŞEFİ</th><th>MÜDÜR YARDIMCISI</th></tr>
+      <tr class="imza"><td>${v(r.bolge_sorumlusu)}<br><br><br>İmza</td><td>${v(A.ruhsat_sefi)}<br>Şef<br><br>İmza</td><td>${v(A.mudur_yardimcisi)}<br>Müdür Yardımcısı<br><br>İmza</td></tr></table>
+    <table class="b-tablo"><tr class="imza"><td class="dikey">ONAY</td><td></td><td class="orta">${v(A.mudur)}<br>MÜDÜR<br><br>İmza</td></tr></table>
+  </div>
+</div>
+<div class="belge sayfa">
+  <div class="b-sol">
+    <div class="b-kutu b-taahhut"><div class="orta kalin">TAAHHÜTNAME</div>
+    <p class="kalin alti">${v(A.mudurluk)} TARAFINDAN ONAYLANMIŞ İŞ BU ALTYAPI KAZI RUHSATINA ESAS TEŞKİL EDEN ALTYAPI KAZI ÇALIŞMASI ESNASINDA;</p>
+    <ol>
+      <li>Altyapı kazı ruhsatı alınmış olsa da üst kaplamaları yeni olan cadde ve sokaklarda kazı çalışması yapmayacağımı,</li>
+      <li>Kazı mahallinde, gece ve gündüz olmak üzere, çalışma başlangıç tarihinden çalışma bitiş tarihine kadar aşağıda belirtildiği üzere;
+        <ol type="a"><li>Tranşe çalışmalarının başına ve sonuna "İşin Sahibi", "İşin Yüklenicisi", "İşin Başlangıç ve Bitiş Tarihleri" ile "Çalışma Yapan Kurumun Tam İsmini" gösteren tabela konulmasını,</li>
+        <li>Tranşe çalışmalarının sağına ve soluna yaya ve araç trafiğini aksatmayacak şekilde bariyer konulmasını,</li>
+        <li>Trafiği etkileyecek altyapı tesisi çalışmalarına başlamadan önce trafik işaretlerinin tranşe çalışma alanına uygun bir şekilde yerleştirilmesini,</li>
+        <li>Altyapı kazı çalışması tamamlanana kadar çalışma mahallinde ilgili altyapı kurumunda görevli yetkili teknik personel bulundurulmasını,</li>
+        <li>Hangi kurum adına altyapı çalışması yapılıyor ise çalışmayı yapan kurum personeline ilgili kurumun ambleminin de bulunduğu fosforlu iş elbiseleri giydirilmesini,</li>
+        <li>Gece çalışmaları esnasında ışıklı ikaz fenerleri, akülü flaşör ve her türlü yansıtıcı işaret levhalarının çalışma mahallinde Karayolları İşaret Tekniğine göre uygulanmasını sağlayacağımı,</li></ol></li>
+      <li>Altyapı çalışması için UTK Kararı gereği hazırlanan trafik sirkülasyon projesine uygun çalışıp gerekli tabela, uyarı ve işaret levhalarını hazırlayıp yerinde uygulayacağımı,</li>
+      <li>Asfalt kaplamalı yollarda, asfalt kesme makinesi kullanacağımı,</li>
+      <li>Parke kaplama yol ve tretuvarlarda yapılacak altyapı kazı çalışmalarında, kaplamaların tamamının sökülüp, renk ve desenlerine uygun olarak ve eski/kırık malzeme kullanılmamak kaydıyla tamamını tekrar yapacağımı,</li>
+      <li>Kazıdan çıkan malzemeleri geri dolgu olarak kullanmayacağımı ve kazı mahallinde bırakmayarak döküm sahasına nakledeceğimi,</li>
+      <li>Kazının tekniğine uygun dolgu malzemesi (kum, agrega, stabilize, plentmix vb.) kullanacağımı ve dolgu malzemesini 30 cm.lik tabakalar halinde serip, tekniğine uygun olarak sıkıştıracağımı,</li>
+      <li>Asfalt kaplamalı yollarda, 7 cm asfalt payı kalacak şekilde asfalt altına 20 cm kalınlığında en az C20 olmak üzere beton atacağımı,</li>
+      <li>Onaylı altyapı kazı ruhsat formunda ve ekli projesinde belirtilen güzergâh ve metrajlar dışında ilave bir kazı yapma gerekliliği oluşursa, altyapı kazı ruhsatı müracaatı için tekrar başvuracağımı; ruhsatlandırma yapmadığım takdirde ise uygulanacak cezai müeyyideleri kabul edeceğimi,</li>
+      <li>Altyapı kazı çalışması sırasında ve sonrasında herhangi bir çökme, bozukluk veya hasar meydana gelmesi halinde ilgili Müdürlüklerce hesaplanacak hasar bedelini ödeyeceğimi; hasar bedelini ödemediğim takdirde hesaplanan meblağın teminatımdan kesilmesine itiraz etmeyeceğimi,</li>
+      <li>T.C. Karayolları Genel Müdürlüğü, T.C. Devlet Demiryolları vb. kurum ve kuruluşların bakım-onarım ve sorumluluğunda bulunan yollarda kalan altyapı kazı çalışması güzergâhları için ilgili kurum ve kuruluşlardan ayrıca izin alacağımı,</li>
+    </ol>
+    <p class="kalin">YUKARIDAKİ MADDELERE UYGUN BİR ALTYAPI KAZI ÇALIŞMASI YAPMADIĞIM TAKDİRDE İLGİLİ MÜDÜRLÜKLERCE UYGULANACAK YAPTIRIMLARI KABUL EDECEĞİMİ…</p>
+    <p class="kalin alti">OKUDUM, ANLADIM, KABUL ETTİM</p>
+    <div class="b-kutu b-yetkili"><b>İLGİLİ KURUM YETKİLİSİ:</b><br>${v(r.kurum_yetkili)}<br>${v(r.kurum_yetkili_unvan)}<br><br>İmza:</div></div>
+  </div>
+  <div class="b-sag">
+    <table class="b-tablo"><tr><td>İŞ BİTİMİ<br>TEMİNATI İADESİNE ESAS</td><th class="b-baslik">MUTABAKAT FORMU</th></tr></table>
+    ${[1, 2, 3].map((no) => `<div class="b-kutu b-mutabakat"><span class="b-no">${no}</span>
+      ${no === 1 ? "……………………………………………………………… Altyapı çalışması teknik kurallarına göre yapılmış olup, teminat iadesi uygundur." :
+        no === 2 ? "……………………………………………………………… Altyapı çalışmasında belirtilen eksiklikler tespit edilmiş olup, ………./………./…………… tarihine kadar eksiklikleri gidermek için süre verilmiştir.<br>Ekler: Tespit Tutanağı (Tarih: ………./………./…………… Sayı: ……………) ve Fotoğraflar (…………… adet)." :
+        "……………………………………………………………… Altyapı çalışmasında verilen süre ………./………./…………… tarihinde dolmuştur. Yeniden yapılan kontrollerde eksiklikler giderilmiş olup teminat iadesinde sakınca yoktur. / giderilmemiş olup hesap dökümü yapılan miktarın teminat bedelinden kesilmesi uygun görülmüştür.<br>Ekler: Tespit Tutanağı (Tarih: ………./………./…………… Sayı: ……………) ve Fotoğraflar (…………… adet)."}
+      <br>Yukarıdaki karar oy çokluğu / birliği ile alınmıştır.
+      <div class="b-imzalar">${Array(no === 2 ? 3 : 2).fill(`<div>${v(A.mudurluk)}<br>BÖLGE SORUMLUSU<br>İMZA<br><br><br>………./………./……………</div>`).join("")}</div></div>`).join("")}
+    <table class="b-tablo"><tr><th>NOT:</th><td>Yatırılan Teminat: ………./………./…………… tarihi ve …………… sayılı makbuz.<br>İrat: ………./………./…………… tarihi ve …………… sayılı makbuz.</td></tr></table>
+  </div>
+</div>`;
+    const alan = $("#yazdirAlan");
+    alan.innerHTML = html;
+    document.body.classList.add("yazdiriliyor");
+    const bitir = () => { document.body.classList.remove("yazdiriliyor"); alan.innerHTML = ""; window.removeEventListener("afterprint", bitir); };
+    window.addEventListener("afterprint", bitir);
+    const img = $("img", alan);
+    const yaz = () => setTimeout(() => window.print(), 50);
+    if (img && !img.complete) { img.onload = yaz; img.onerror = yaz; } else yaz();
+  }
+
+  // ---------- poz fiyatları ----------
+  function pozEkrani() {
+    sablon("t-pozlar");
+    const tb = $("#pozSatirlar");
+    const satir = (p) => {
+      const tr = document.createElement("tr");
+      if (p.id) tr.dataset.id = p.id;
+      tr.innerHTML = `<td><input class="sira kisa" inputmode="numeric"></td><td><input class="ad"></td><td><input class="fiyat" inputmode="decimal"></td>
+        <td><select class="tur"><option value="teminat">Teminat</option><option value="irat">İrat</option></select></td>
+        <td class="orta"><input type="checkbox" class="zayiat"></td><td class="orta"><input type="checkbox" class="aktif"></td>`;
+      $(".sira", tr).value = p.sira ?? ""; $(".ad", tr).value = p.ad || ""; $(".fiyat", tr).value = p.birim_fiyat ?? "";
+      $(".tur", tr).value = p.tur || "teminat"; $(".zayiat", tr).checked = !!p.zayiat; $(".aktif", tr).checked = p.aktif !== false;
+      tb.appendChild(tr);
+    };
+    POZLAR.forEach(satir);
+    $("#pozEkle").onclick = () => satir({ sira: POZLAR.length + 1, aktif: true, tur: "teminat" });
+    $("#ayarAlanlar").innerHTML = Object.keys(AYAR_ETIKET).map((k) => `<label>${esc(AYAR_ETIKET[k])}<input data-k="${k}" inputmode="decimal" value="${esc(AYAR[k])}"></label>`).join("") +
+      Object.keys(AYAR_METIN).map((k) => `<label>${esc(AYAR_METIN[k])}<input data-k="${k}" data-metin="1" value="${esc(AYAR[k] || "")}"></label>`).join("") +
+      `<label>DXF koordinat sistemi<select data-k="koordinat" data-metin="1">${Object.keys(KOORDINATLAR).map((k) => `<option value="${k}"${(AYAR.koordinat || "EPSG:5254") === k ? " selected" : ""}>${esc(KOORDINATLAR[k][0])}</option>`).join("")}</select></label>`;
+    $("#pozKaydet").onclick = async () => {
+      const list = $$("tr", tb).map((tr) => ({
+        id: tr.dataset.id ? Number(tr.dataset.id) : undefined, sira: parseInt($(".sira", tr).value, 10) || 0, ad: $(".ad", tr).value.trim(),
+        birim_fiyat: H.n($(".fiyat", tr).value), tur: $(".tur", tr).value, zayiat: $(".zayiat", tr).checked, aktif: $(".aktif", tr).checked
+      })).filter((p) => p.ad);
+      const a = {}; $$("#ayarAlanlar [data-k]").forEach((i) => (a[i.dataset.k] = i.dataset.metin ? i.value.trim() : H.n(i.value)));
+      try { await db.pozlarKaydet(list); await db.ayarKaydet(a); await veriYukle(); bildir("Fiyatlar kaydedildi"); pozEkrani(); }
+      catch (e) { bildir("Kaydedilemedi: " + e.message, true); }
+    };
+  }
+
+  // ---------- Excel ----------
+  function excelAktar(l) {
+    if (!window.XLSX) return bildir("Excel kütüphanesi yüklenemedi (internet bağlantısını kontrol edin).", true);
+    const ana = l.map((r) => {
+      const t = r.toplamlar || {};
+      return { "Ruhsat No": r.ruhsat_no, "Kurum": r.kurum_adi, "Ruhsat Tipi": r.ruhsat_tipi, "Durum": r.durum,
+        "Başvuru Tarihi": r.basvuru_tarihi, "Kazı Başlangıç": r.baslangic, "Kazı Bitiş": r.bitis, "Güzergah": r.guzergah,
+        "Tranşe Uzunluğu (m)": r.transe_uzunlugu, "Metraj (m²)": t.metraj, "Teminat": t.teminat, "İrat": t.irat,
+        "Malzeme Zayiat": t.zayiat, "Harç": t.harc, "Kontrollük": t.kontrolluk, "TOPLAM": t.toplam,
+        "Nakit Kısım": nakitTutar(t), "Nakit Ödeme Tipi": r.nakit_odeme_tipi, "Nakit Alındı": r.nakit_alindi ? "Evet" : "Hayır",
+        "Teminat Ödeme Tipi": r.teminat_odeme_tipi, "Teminat Alındı": r.teminat_alindi ? "Evet" : "Hayır", "Notlar": r.notlar,
+        "Oluşturan": r.olusturan, "Son Güncelleyen": r.guncelleyen };
+    });
+    const kal = [];
+    l.forEach((r) => H.hesapla(r.kalemler || [], r.transe_uzunlugu, hesapAyar(r.harc_muaf)).satirlar.forEach((s) => kal.push({
+      "Ruhsat No": r.ruhsat_no, "Kurum": r.kurum_adi, "YFZ": s.poz_ad, "Boy": s.boy, "En": s.en, "Metraj": s.metraj,
+      "Birim Fiyat": s.birim_fiyat, "Teminat": s.teminat, "İrat": s.irat, "Zayiat": s.zayiat })));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ana), "Ruhsatlar");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kal), "YFZ Kalemleri");
+    XLSX.writeFile(wb, "kazi-ruhsatlari-" + bugun() + ".xlsx");
+  }
+
+  // ---------- yönlendirme ----------
+  function git(h) { if (location.hash === h) yonlendir(); else location.hash = h; }
+  function yonlendir() {
+    if (!KULLANICI) return girisEkrani();
+    const h = location.hash;
+    $$("#menu button[data-git]").forEach((b) => b.classList.toggle("secili", (b.dataset.git === "pozlar") === h.startsWith("#/pozlar")));
+    const m = h.match(/^#\/ruhsat\/(.+)$/);
+    if (m) return formEkrani(decodeURIComponent(m[1]));
+    if (h.startsWith("#/pozlar") && !kurumMu()) return pozEkrani();
+    listeEkrani();
+  }
+
+  async function basla() {
+    $("#demoUyari").hidden = !db.demo;
+    KULLANICI = await db.oturum();
+    if (!KULLANICI) return girisEkrani();
+    try { PROFIL = await db.profil(); } catch (e) { PROFIL = null; }
+    if (!PROFIL) { await db.cikis(); KULLANICI = null; return girisEkrani(); }
+    document.body.classList.toggle("rol-kurum", kurumMu());
+    if (kurumMu() && sessionStorage.getItem("kr_taahhut") !== KULLANICI) return taahhutEkrani();
+    try { await veriYukle(); } catch (e) { bildir("Fiyatlar yüklenemedi: " + e.message, true); }
+    $("#menu").hidden = false;
+    $("#kullanici").textContent = KULLANICI + (kurumMu() ? " · " + (PROFIL.kurum_adi || "") : "");
+    yonlendir();
+  }
+
+  $$("#menu button[data-git]").forEach((b) => (b.onclick = () => git(b.dataset.git === "pozlar" ? "#/pozlar" : "#/")));
+  $("#cikis").onclick = async () => { await db.cikis(); sessionStorage.removeItem("kr_taahhut"); KULLANICI = null; PROFIL = null; document.body.classList.remove("rol-kurum"); location.hash = "#/"; girisEkrani(); };
+  window.addEventListener("hashchange", yonlendir);
+  basla();
+})();

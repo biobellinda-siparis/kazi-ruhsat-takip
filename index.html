@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1f4e79">
+<title>Kazı Ruhsat Takip</title>
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="ust">
+  <div class="baslik">Kazı Ruhsat Takip</div>
+  <nav id="menu" hidden>
+    <button data-git="liste">Ruhsatlar</button>
+    <button data-git="pozlar" class="ibb">Poz fiyatları</button>
+    <span id="kullanici" class="kullanici"></span>
+    <button id="cikis" class="ikincil">Çıkış</button>
+  </nav>
+</header>
+<div id="demoUyari" class="uyari" hidden>Deneme modu: veriler yalnızca bu tarayıcıda saklanır. Ekip kullanımı için config.js içine Supabase bilgilerini girin.</div>
+<main id="ekran"></main>
+<div id="bildirim" class="bildirim" hidden></div>
+<div id="yazdirAlan" class="yazdir-alan"></div>
+
+<template id="t-giris">
+  <section class="kart giris">
+    <h2>Giriş yap</h2>
+    <form id="girisForm">
+      <div class="giris-tur">
+        <label class="onay"><input type="radio" name="tur" value="kurum" required> Kurum (İSKİ, İGDAŞ, BEDAŞ vb.)</label>
+        <label class="onay"><input type="radio" name="tur" value="ibb" required> İBB personeli</label>
+      </div>
+      <label>E-posta <input type="email" name="email" required autocomplete="username"></label>
+      <label>Şifre <input type="password" name="sifre" required autocomplete="current-password"></label>
+      <button type="submit">Giriş</button>
+      <p class="hata" id="girisHata"></p>
+    </form>
+    <p class="kucuk">Hesabı olmayan ekip üyeleri yöneticiden kullanıcı açmasını istemeli.</p>
+  </section>
+</template>
+
+<template id="t-taahhut">
+  <section class="kart giris taahhut">
+    <h2>Kullanım taahhüdü</h2>
+    <p id="taahhutKurum" class="kucuk"></p>
+    <div class="taahhut-metin" id="taahhutMetin"></div>
+    <label class="onay"><input type="checkbox" id="taahhutKabul"> Okudum, anladım ve kabul ediyorum.</label>
+    <div class="dugmeler"><button id="taahhutDevam" disabled>Devam et</button><button id="taahhutVazgec" class="ikincil">Vazgeç ve çık</button></div>
+  </section>
+</template>
+
+<template id="t-liste">
+  <section>
+    <div class="arac">
+      <input type="search" id="ara" placeholder="Ruhsat no, kurum, güzergah ara...">
+      <select id="durumFiltre"><option value="">Tüm durumlar</option></select>
+      <button id="yeni">+ Yeni ruhsat</button>
+      <button id="excel" class="ikincil">Excel'e aktar</button>
+    </div>
+    <div id="ozet" class="ozet"></div>
+    <div id="liste" class="liste"></div>
+  </section>
+</template>
+
+<template id="t-form">
+  <section class="kart">
+    <div class="satir-bas">
+      <h2 id="formBaslik">Ruhsat</h2>
+      <button type="button" id="geri" class="ikincil">← Listeye dön</button>
+    </div>
+    <form id="ruhsatForm">
+      <h3>Ruhsat bilgileri</h3>
+      <div class="izgara">
+        <label class="ibb">Ruhsat no <input name="ruhsat_no"></label>
+        <label class="ibb">YPS numarası <input name="yps_no"></label>
+        <label class="ibb">Birim numarası <input name="birim_no"></label>
+        <label class="ibb">Kayıt tarihi <input type="date" name="kayit_tarihi"></label>
+        <label>Ruhsat tipi <input name="ruhsat_tipi" list="tipler"></label>
+        <label>Durum <select name="durum"></select></label>
+      </div>
+      <h3>Talep</h3>
+      <div class="izgara">
+        <label>Talep sahibi (kurum adı) <input name="kurum_adi" list="kurumlar" required></label>
+        <label>Talep tarihi <input type="date" name="basvuru_tarihi"></label>
+        <label>Talep no <input name="talep_no"></label>
+        <label>Kurumun birimi / şefliği <input name="kurum_birimi" placeholder="ör. Eyüpsultan Su ve Kanal İşleri Şefliği"></label>
+        <label>İlgili kurum yetkilisi <input name="kurum_yetkili"></label>
+        <label>Yetkilinin unvanı <input name="kurum_yetkili_unvan"></label>
+      </div>
+      <h3>Yer ve güzergah</h3>
+      <div class="izgara">
+        <label>İlçe <input name="ilce"></label>
+        <label>Mahalle <input name="mahalle"></label>
+        <label>Cadde / sokak <input name="cadde_sokak"></label>
+        <label>Bina <input name="bina"></label>
+        <label>Kazı nedeni <input name="kazi_nedeni" placeholder="ör. ATIKSU HATTI TESİSİ"></label>
+        <label>Tranşe uzunluğu (m) <input name="transe_uzunlugu" inputmode="decimal"></label>
+        <label>Kazı başlangıç <input type="date" name="baslangic"></label>
+        <label>Kazı bitiş <input type="date" name="bitis"></label>
+      </div>
+      <label>Güzergah açıklaması <textarea name="guzergah" rows="2" placeholder="Başlangıç ve bitiş noktaları, ek açıklama"></textarea></label>
+
+      <div class="harita-arac">
+        <b>Harita</b>
+        <button type="button" id="cizBasla" class="ikincil">✏️ Güzergah çiz</button>
+        <button type="button" id="cizGeri" class="ikincil" hidden>↶ Son noktayı sil</button>
+        <button type="button" id="cizBitir" hidden>✓ Çizimi bitir</button>
+        <button type="button" id="cizTemizle" class="ikincil">Çizimi temizle</button>
+        <span class="kucuk" id="cizBilgi"></span>
+      </div>
+      <div id="harita" class="harita"></div>
+      <p class="kucuk">Çizim uzunluğu tranşe uzunluğuna yazılır. Yüklenen DXF dosyaları haritada mavi gösterilir (koordinat sistemi Poz fiyatları &gt; Ayarlar sayfasından seçilir).</p>
+
+      <h3>Metraj ve YFZ hesabı</h3>
+      <div class="tablo-kap">
+        <table class="hesap">
+          <thead><tr><th>YFZ</th><th>Boy (m)</th><th>En (m)</th><th>Metraj (m²)</th><th>Teminat</th><th>İrat</th><th>Zayiat</th><th></th></tr></thead>
+          <tbody id="kalemler"></tbody>
+        </table>
+      </div>
+      <button type="button" id="kalemEkle" class="ikincil">+ YFZ satırı ekle</button>
+      <div id="toplamlar" class="toplamlar"></div>
+
+      <div class="ibb"><h3>Ödeme</h3>
+      <div class="odeme">
+        <div class="odeme-kutu">
+          <b>Nakit kısım</b> <span class="kucuk">(kontrollük + irat + harç + zayiat)</span>
+          <div class="odeme-tutar" id="nakitTutar"></div>
+          <label>Ödeme tipi <select name="nakit_odeme_tipi"></select></label>
+          <label class="onay"><input type="checkbox" name="nakit_alindi"> Alındı</label>
+        </div>
+        <div class="odeme-kutu">
+          <b>Teminat</b>
+          <div class="odeme-tutar" id="teminatTutar"></div>
+          <label>Ödeme tipi <select name="teminat_odeme_tipi"></select></label>
+          <label class="onay"><input type="checkbox" name="teminat_alindi"> Alındı</label>
+        </div>
+      </div>
+
+      </div>
+      <div class="ibb">
+      <h3>Kurum görüşleri</h3>
+      <div class="tablo-kap"><table class="hesap"><thead><tr><th>Kurum</th><th>Görüş</th><th>Yetkili / unvan</th><th></th></tr></thead><tbody id="gorusler"></tbody></table></div>
+      <button type="button" id="gorusEkle" class="ikincil">+ Görüş ekle</button>
+
+      <h3>Formda yazacak diğer bilgiler</h3>
+      <div class="izgara">
+        <label>Bölge sorumlusu <input name="bolge_sorumlusu"></label>
+        <label class="onay"><input type="checkbox" name="harc_muaf"> Harçtan muaf</label>
+      </div>
+      <label>Forma yazılacak not <textarea name="form_notu" rows="2" placeholder="ör. Kaplamanın ve dolgunun ... sayılı AYKOME kararına göre yapılması şartıyla uygundur."></textarea></label>
+      </div>
+      <label>İç notlar (forma yazılmaz) <textarea name="notlar" rows="2"></textarea></label>
+      <div class="dugmeler">
+        <button type="submit">Kaydet</button>
+        <button type="button" id="yazdir" class="ikincil">🖨 Ruhsat formunu yazdır</button>
+        <button type="button" id="sil" class="tehlike ibb">Sil</button>
+      </div>
+      <p class="kucuk" id="kayitBilgi"></p>
+    </form>
+
+    <h3>Dosyalar (sayısal DWG/DXF, fotoğraf, PDF)</h3>
+    <p class="kucuk" id="dosyaNot">Dosya eklemek için önce ruhsatı kaydedin.</p>
+    <div class="dosya-ekle" id="dosyaEkle" hidden>
+      <label class="dugme ikincil">📷 Fotoğraf çek / seç<input type="file" id="foto" accept="image/*" capture="environment" multiple hidden></label>
+      <label class="dugme ikincil">📎 Dosya ekle (DWG, DXF, PDF...)<input type="file" id="dosya" accept=".dwg,.dxf,.pdf,.jpg,.jpeg,.png,.zip,.kmz,.kml,.xlsx,.xls" multiple hidden></label>
+    </div>
+    <div id="dosyalar" class="dosyalar"></div>
+  </section>
+</template>
+
+<template id="t-pozlar">
+  <section class="kart">
+    <h2>Poz fiyatları ve hesap ayarları</h2>
+    <p class="kucuk">Yeni yıl fiyatları geldiğinde buradan güncelleyin. Daha önce kaydedilmiş ruhsatların hesabı, kaydedildiği andaki fiyatlarla kalır.</p>
+    <div class="tablo-kap">
+      <table class="hesap">
+        <thead><tr><th>Sıra</th><th>YFZ adı</th><th>Birim fiyat (TL)</th><th>Tür</th><th>Zayiat</th><th>Aktif</th></tr></thead>
+        <tbody id="pozSatirlar"></tbody>
+      </table>
+    </div>
+    <button type="button" id="pozEkle" class="ikincil">+ Poz ekle</button>
+    <h3>Ayarlar</h3>
+    <div class="izgara" id="ayarAlanlar"></div>
+    <div class="dugmeler"><button id="pozKaydet">Kaydet</button></div>
+  </section>
+</template>
+
+<datalist id="kurumlar"></datalist>
+<datalist id="tipler"></datalist>
+
+<script src="lib/supabase.js"></script>
+<script src="lib/xlsx.full.min.js"></script>
+<script src="lib/leaflet.js"></script>
+<script src="lib/proj4.js"></script>
+<script src="lib/dxf-parser.js"></script>
+<script src="config.js"></script>
+<script src="calc.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
