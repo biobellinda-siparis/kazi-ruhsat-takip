@@ -111,3 +111,5 @@ body.rol-kurum .ibb { display:none !important; }
 .taahhut { max-width:620px; }
 .taahhut-metin { background:#fff8e1; border:1px solid #f0c36d; border-radius:8px; padding:12px; margin:10px 0 14px; line-height:1.5; }
 .salt-okunur-not { background:#e3f2fd; padding:8px 10px; border-radius:6px; margin-bottom:10px; font-size:13px; }
+.dxf-katmanlar { border:1px solid var(--kenar); border-radius:8px; padding:8px 10px; margin-top:6px; background:#fafbfc; }
+.dxf-katmanlar label.onay { margin:4px 0; font-size:14px; }

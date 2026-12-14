@@ -85,7 +85,7 @@
         const d = kontrol(await sb.storage.from(BUCKET).list(id, { limit: 500, sortBy: { column: "created_at", order: "desc" } }));
         return d.filter((x) => x.name && x.id).map((x) => ({ ad: x.name, boyut: x.metadata ? x.metadata.size : 0, tip: x.metadata ? x.metadata.mimetype : "" }));
       },
-      async dosyaYukle(id, file) { kontrol(await sb.storage.from(BUCKET).upload(id + "/" + dosyaAdi(file.name), file, { contentType: file.type || "application/octet-stream" })); },
+      async dosyaYukle(id, file) { const ad = dosyaAdi(file.name); kontrol(await sb.storage.from(BUCKET).upload(id + "/" + ad, file, { contentType: file.type || "application/octet-stream" })); return ad; },
       async dosyaUrl(id, ad) { const d = kontrol(await sb.storage.from(BUCKET).createSignedUrl(id + "/" + ad, 3600)); return d.signedUrl; },
       async dosyaSil(id, ad) { kontrol(await sb.storage.from(BUCKET).remove([id + "/" + ad])); }
     };
@@ -117,8 +117,9 @@
       async dosyalar(id) { return oku("dosya_" + id, []).map((d) => ({ ad: d.ad, boyut: d.boyut, tip: d.tip })); },
       async dosyaYukle(id, file) {
         const url = await new Promise((ok, red) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = red; fr.readAsDataURL(file); });
-        const l = oku("dosya_" + id, []); l.unshift({ ad: dosyaAdi(file.name), boyut: file.size, tip: file.type, url });
-        try { yaz("dosya_" + id, l); } catch (e) { throw new Error("Deneme modunda tarayıcı hafızası doldu. Büyük dosyalar Supabase kurulumundan sonra yüklenebilir."); }
+        const ad = dosyaAdi(file.name);
+        const l = oku("dosya_" + id, []); l.unshift({ ad, boyut: file.size, tip: file.type, url });
+        try { yaz("dosya_" + id, l); return ad; } catch (e) { throw new Error("Deneme modunda tarayıcı hafızası doldu. Büyük dosyalar Supabase kurulumundan sonra yüklenebilir."); }
       },
       async dosyaUrl(id, ad) { const d = oku("dosya_" + id, []).find((x) => x.ad === ad); return d ? d.url : ""; },
       async dosyaSil(id, ad) { yaz("dosya_" + id, oku("dosya_" + id, []).filter((x) => x.ad !== ad)); }
@@ -326,12 +327,38 @@
     $("#gorusEkle").onclick = () => gorusSatir();
 
     // harita
-    const harita = haritaKur(r, (m) => {
+    // Tranşe uzunluğunu yaz; YFZ satırlarında boş olan ya da eski uzunluğa eşit olan boyları da güncelle
+    const transeUygula = (m) => {
+      const yeni = String(Math.round(m * 100) / 100), eski = f.transe_uzunlugu.value.trim();
+      f.transe_uzunlugu.value = yeni;
+      $$("#kalemler tr").forEach((tr) => {
+        const boy = $(".boy", tr);
+        if ($(".poz", tr).value && (!H.n(boy.value) || (eski && H.n(boy.value) === H.n(eski)))) boy.value = yeni;
+      });
+      guncelle();
+    };
+    const harita = haritaKur(r, (m, kaynak) => {
       const yeni = String(Math.round(m * 100) / 100), eski = f.transe_uzunlugu.value.trim();
       if (!m || eski === yeni) return;
-      if (eski && !window.confirm("Tranşe uzunluğu çizime göre " + sayi(m) + " m olarak güncellensin mi? (Şu an: " + eski + " m)")) return;
-      f.transe_uzunlugu.value = yeni; guncelle();
+      if (kaynak !== "dxf" && eski && !window.confirm("Tranşe uzunluğu çizime göre " + sayi(m) + " m olarak güncellensin mi? (Şu an: " + eski + " m)")) return;
+      transeUygula(m);
     });
+    const adresDoldur = async (merkez) => {
+      try {
+        const u = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=tr&lat=" + merkez[0] + "&lon=" + merkez[1];
+        const a = ((await (await fetch(u)).json()) || {}).address || {};
+        const doldur = (alan, deger) => { if (deger && !f[alan].value.trim()) f[alan].value = String(deger).toLocaleUpperCase("tr-TR"); };
+        doldur("ilce", a.town || a.city_district || a.district || a.county);
+        doldur("mahalle", (a.suburb || a.neighbourhood || a.quarter || a.village || "").replace(/\s*Mahallesi$/i, ""));
+        if (a.road && !f.cadde_sokak.value.trim()) f.cadde_sokak.value = a.road;
+      } catch (e) { bildir("Adres bilgisi otomatik bulunamadı; elle girin.", true); }
+    };
+    const dxfIsle = async (info) => {
+      if (info.katmanSecildi && info.uzunluk) { transeUygula(info.uzunluk); bildir("Güzergah çizimden alındı: " + sayi(info.uzunluk) + " m"); }
+      else bildir("Çizimde güzergah katmanı bulunamadı. Haritanın altındaki listeden güzergah katmanını işaretleyin.", true);
+      if (info.merkez) await adresDoldur(info.merkez);
+      f.requestSubmit();
+    };
 
     (r.kalemler || []).forEach(satirEkle);
     if (!(r.kalemler || []).length) satirEkle();
@@ -380,11 +407,13 @@
 
     // Dosya yükleme: kaydedilmemiş ruhsatta önce kaydet, sonra yükle
     const yukleListe = async (files) => {
+      let odak = null;
       for (const file of files) {
         bildir(file.name + " yükleniyor...");
-        try { await db.dosyaYukle(r.id, file); } catch (err) { bildir(file.name + " yüklenemedi: " + err.message, true); }
+        try { const ad = await db.dosyaYukle(r.id, file); if (/\.dxf$/i.test(file.name)) odak = ad; } catch (err) { bildir(file.name + " yüklenemedi: " + err.message, true); }
       }
-      dosyaListesi(r, harita);
+      await dosyaListesi(r, harita, odak, dxfIsle);
+      if (odak) return;
       if (files.length) bildir("Yükleme bitti");
     };
     const yukle = async (ev) => {
@@ -404,7 +433,7 @@
     } else $("#dosyalar").innerHTML = '<p class="bos">Henüz dosya yok.</p>';
   }
 
-  async function dosyaListesi(r, harita) {
+  async function dosyaListesi(r, harita, odak, sonra) {
     const id = r.id;
     const kap = $("#dosyalar"); if (!kap) return;
     let l = [];
@@ -423,7 +452,11 @@
         try { const y = await db.ruhsatKaydet({ id, proje_dosya: d.ad }); r.proje_dosya = y.proje_dosya; bildir("Bu görsel ruhsat formunda proje olarak basılacak"); dosyaListesi(r, harita); }
         catch (e) { bildir("Kaydedilemedi: " + e.message, true); }
       };
-      if (harita && /\.dxf$/i.test(d.ad)) db.dosyaUrl(id, d.ad).then((u) => fetch(u)).then((x) => x.text()).then((t) => harita.dxfEkle(t, gorunen)).catch((e) => bildir(gorunen + " haritada gösterilemedi: " + e.message, true));
+      if (harita && /\.dxf$/i.test(d.ad)) {
+        const is = db.dosyaUrl(id, d.ad).then((u) => fetch(u)).then((x) => x.text()).then((t) => { const info = harita.dxfEkle(t, gorunen, d.ad, odak === d.ad); if (info && sonra) return sonra(info); })
+          .catch((e) => bildir(gorunen + " haritada gösterilemedi: " + e.message, true));
+        if (odak === d.ad) await is;
+      }
       $(".ad", kart).textContent = gorunen + (d.boyut ? " (" + Math.ceil(d.boyut / 1024) + " KB)" : "");
       if (!resim) $(".uzanti", kart).textContent = (gorunen.split(".").pop() || "").toUpperCase();
       if (resim) db.dosyaUrl(id, d.ad).then((u) => { const img = new Image(); img.src = u; img.alt = gorunen; $(".onizleme", kart).appendChild(img); }).catch(() => {});
@@ -450,6 +483,29 @@
     const uydu = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "© Esri" });
     L.control.layers({ "Harita": osm, "Uydu": uydu }).addTo(map);
     setTimeout(() => map.invalidateSize(), 200);
+
+    let dxfSecim = (r.cizim && Array.isArray(r.cizim.dxf_secim)) ? r.cizim.dxf_secim.slice() : [];
+    const dxfKatmanlar = {}; // anahtar -> {dosya, katman, uzunluk, cizgiler:[polyline], merkez}
+    const dxfPanel = () => {
+      const kap = $("#dxfKatmanlar"); if (!kap) return;
+      const keys = Object.keys(dxfKatmanlar).filter((k) => dxfKatmanlar[k].uzunluk > 0);
+      kap.hidden = !keys.length;
+      if (!keys.length) return;
+      kap.innerHTML = "<b>DXF katmanları</b> <span class='kucuk'>(güzergah olan katmanı işaretleyin; tranşe uzunluğu buna göre hesaplanır)</span>";
+      keys.sort((a, b) => dxfKatmanlar[b].uzunluk - dxfKatmanlar[a].uzunluk).forEach((k) => {
+        const d = dxfKatmanlar[k];
+        const lb = document.createElement("label"); lb.className = "onay";
+        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = dxfSecim.includes(k);
+        cb.onchange = () => { dxfSecim = cb.checked ? dxfSecim.concat([k]) : dxfSecim.filter((x) => x !== k); boya(); uzunlukDegisti(dxfUzunluk(), "dxf"); };
+        lb.appendChild(cb); lb.appendChild(document.createTextNode(" " + d.katman + " · " + sayi(d.uzunluk) + " m" + " (" + d.dosya + ")"));
+        kap.appendChild(lb);
+      });
+    };
+    const boya = () => Object.keys(dxfKatmanlar).forEach((k) => {
+      const sec = dxfSecim.includes(k);
+      dxfKatmanlar[k].cizgiler.forEach((pl) => pl.setStyle({ color: sec ? "#d62828" : "#1f6fd1", weight: sec ? 5 : 2, opacity: sec ? 1 : 0.7 }));
+    });
+    const dxfUzunluk = () => dxfSecim.reduce((t, k) => t + (dxfKatmanlar[k] ? dxfKatmanlar[k].uzunluk : 0), 0);
 
     let parcalar = (r.cizim && Array.isArray(r.cizim.parcalar)) ? r.cizim.parcalar.map((p) => p.slice()) : [];
     let aktif = null; // çizilmekte olan parça
@@ -482,25 +538,51 @@
       return [lat, lng];
     };
     return {
-      cizim: () => (parcalar.length ? { parcalar, uzunluk: Math.round(uzunluk() * 100) / 100 } : null),
-      dxfTemizle: () => dxfKatmani.clearLayers(),
-      dxfEkle(metin, ad) {
+      cizim: () => (parcalar.length || dxfSecim.length ? { parcalar, uzunluk: Math.round(uzunluk() * 100) / 100, dxf_secim: dxfSecim, dxf_uzunluk: Math.round(dxfUzunluk() * 100) / 100 } : null),
+      dxfTemizle: () => { dxfKatmani.clearLayers(); Object.keys(dxfKatmanlar).forEach((k) => delete dxfKatmanlar[k]); dxfPanel(); },
+      dxfEkle(metin, ad, dosyaKey, odakla) {
         if (!window.DxfParser || !window.proj4) throw new Error("DXF okuyucu yüklenemedi");
         const dxf = new DxfParser().parseSync(metin);
+        const derece = (AYAR.koordinat || "EPSG:5254") === "EPSG:4326";
         let adet = 0;
-        const cizgi = (pts) => { const ll = pts.map((v) => donustur(v.x, v.y)).filter((p) => isFinite(p[0]) && isFinite(p[1])); if (ll.length > 1) { L.polyline(ll, { color: "#1f6fd1", weight: 3 }).bindTooltip(ad).addTo(dxfKatmani); adet++; } };
+        const fb = L.featureGroup();
+        const cizgi = (pts, katman) => {
+          const ll = pts.map((v) => donustur(v.x, v.y)).filter((p) => isFinite(p[0]) && isFinite(p[1]));
+          if (ll.length < 2) return;
+          let m = 0;
+          for (let i = 1; i < pts.length; i++) m += derece ? map.distance(ll[i - 1] || ll[0], ll[i] || ll[0]) : Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+          const k = dosyaKey + "|" + (katman || "0");
+          const d = dxfKatmanlar[k] || (dxfKatmanlar[k] = { dosya: ad, katman: katman || "0", uzunluk: 0, cizgiler: [] });
+          const pl = L.polyline(ll, { color: "#1f6fd1", weight: 2 }).bindTooltip(ad + " · " + (katman || "0")).addTo(dxfKatmani);
+          pl.addTo(fb); d.cizgiler.push(pl); d.uzunluk += m; adet++;
+        };
         (dxf.entities || []).forEach((en) => {
-          if ((en.type === "LWPOLYLINE" || en.type === "POLYLINE") && en.vertices) cizgi(en.shape || en.closed ? en.vertices.concat([en.vertices[0]]) : en.vertices);
-          else if (en.type === "LINE" && en.vertices) cizgi(en.vertices);
+          if ((en.type === "LWPOLYLINE" || en.type === "POLYLINE") && en.vertices) cizgi(en.shape || en.closed ? en.vertices.concat([en.vertices[0]]) : en.vertices, en.layer);
+          else if (en.type === "LINE" && en.vertices) cizgi(en.vertices, en.layer);
           else if ((en.type === "POINT" || en.type === "INSERT") && (en.position)) { const p = donustur(en.position.x, en.position.y); if (isFinite(p[0])) { L.circleMarker(p, { radius: 2, color: "#1f6fd1" }).addTo(dxfKatmani); adet++; } }
         });
         if (!adet) throw new Error("çizgi bulunamadı");
-        const b = dxfKatmani.getBounds();
+        // Yeni yüklenen dosyada güzergah katmanını tahmin et
+        const benimkiler = Object.keys(dxfKatmanlar).filter((k) => k.startsWith(dosyaKey + "|") && dxfKatmanlar[k].uzunluk > 0);
+        if (odakla && !dxfSecim.some((k) => k.startsWith(dosyaKey + "|"))) {
+          let sec = benimkiler.filter((k) => /g[uü]z|hat|kaz[iı]|tran[sş]|proje|route|boru|kablo|atiksu|at[ıi]ksu|i[cç]me|dogalgaz|do[gğ]algaz/i.test(dxfKatmanlar[k].katman));
+          if (!sec.length && benimkiler.length === 1) sec = benimkiler;
+          dxfSecim = dxfSecim.concat(sec);
+        }
+        dxfPanel(); boya();
+        const b = fb.getBounds();
         if (b.isValid()) {
           const c = b.getCenter();
           if (c.lat < 35 || c.lat > 43 || c.lng < 25 || c.lng > 45) bildir(ad + ": koordinatlar Türkiye dışına düşüyor. Ayarlar'dan koordinat sistemini kontrol edin.", true);
-          if (!parcalar.length) map.fitBounds(b.pad(0.2));
+          if (odakla || (!parcalar.length && !dxfKatmani._odaklandi)) { map.fitBounds(b.pad(0.15)); dxfKatmani._odaklandi = true; }
         }
+        if (odakla) {
+          const secili = dxfSecim.filter((k) => dxfKatmanlar[k]);
+          const sb2 = secili.length ? L.featureGroup([].concat(...secili.map((k) => dxfKatmanlar[k].cizgiler))).getBounds() : b;
+          const c = sb2.isValid() ? sb2.getCenter() : null;
+          return { uzunluk: dxfUzunluk(), merkez: c ? [c.lat, c.lng] : null, katmanSecildi: secili.length > 0 };
+        }
+        return null;
       }
     };
   }
