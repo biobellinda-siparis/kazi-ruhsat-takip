@@ -107,10 +107,11 @@
         <button type="button" id="cizGeri" class="ikincil" hidden>↶ Son noktayı sil</button>
         <button type="button" id="cizBitir" hidden>✓ Çizimi bitir</button>
         <button type="button" id="cizTemizle" class="ikincil">Çizimi temizle</button>
+        <button type="button" id="dxfYukle" class="ikincil">📐 DXF / DWG yükle</button>
         <span class="kucuk" id="cizBilgi"></span>
       </div>
       <div id="harita" class="harita"></div>
-      <p class="kucuk">Çizim uzunluğu tranşe uzunluğuna yazılır. Yüklenen DXF dosyaları haritada mavi gösterilir (koordinat sistemi Poz fiyatları &gt; Ayarlar sayfasından seçilir).</p>
+      <p class="kucuk">Çizim uzunluğu tranşe uzunluğuna yazılır. Yüklenen DXF dosyaları haritada mavi gösterilir; DWG dosyaları saklanır ama haritada gösterilemez (koordinat sistemi Poz fiyatları &gt; Ayarlar sayfasından seçilir).</p>
 
       <h3>Metraj ve YFZ hesabı</h3>
       <div class="tablo-kap">
@@ -161,8 +162,7 @@
     </form>
 
     <h3>Dosyalar (sayısal DWG/DXF, fotoğraf, PDF)</h3>
-    <p class="kucuk" id="dosyaNot">Dosya eklemek için önce ruhsatı kaydedin.</p>
-    <div class="dosya-ekle" id="dosyaEkle" hidden>
+    <div class="dosya-ekle" id="dosyaEkle">
       <label class="dugme ikincil">📷 Fotoğraf çek / seç<input type="file" id="foto" accept="image/*" capture="environment" multiple hidden></label>
       <label class="dugme ikincil">📎 Dosya ekle (DWG, DXF, PDF...)<input type="file" id="dosya" accept=".dwg,.dxf,.pdf,.jpg,.jpeg,.png,.zip,.kmz,.kml,.xlsx,.xls" multiple hidden></label>
     </div>

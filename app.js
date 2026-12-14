@@ -126,6 +126,7 @@
   }
 
   const db = CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase ? supabaseArka() : demoArka();
+  let BEKLEYEN_DOSYALAR = [];
   let KULLANICI = null, PROFIL = null, POZLAR = [], AYAR = {};
   const kurumMu = () => PROFIL && PROFIL.rol === "kurum";
 
@@ -369,7 +370,7 @@
         bildir("Kaydedildi");
         if (!r.id) return git("#/ruhsat/" + encodeURIComponent(y.id));
         r = y; formEkrani(r.id);
-      } catch (err) { bildir("Kaydedilemedi: " + err.message, true); }
+      } catch (err) { BEKLEYEN_DOSYALAR = []; bildir("Kaydedilemedi: " + err.message, true); }
       finally { btn.disabled = false; }
     };
     $("#sil").onclick = async () => {
@@ -377,20 +378,30 @@
       try { await db.ruhsatSil(r.id); bildir("Silindi"); git("#/"); } catch (err) { bildir("Silinemedi: " + err.message, true); }
     };
 
-    if (r.id) {
-      $("#dosyaNot").hidden = true; $("#dosyaEkle").hidden = false;
-      const yukle = async (ev) => {
-        const files = Array.from(ev.target.files || []); ev.target.value = "";
-        for (const file of files) {
-          bildir(file.name + " yükleniyor...");
-          try { await db.dosyaYukle(r.id, file); } catch (err) { bildir(file.name + " yüklenemedi: " + err.message, true); }
-        }
-        dosyaListesi(r, harita);
-        if (files.length) bildir("Yükleme bitti");
-      };
-      $("#foto").onchange = yukle; $("#dosya").onchange = yukle;
+    // Dosya yükleme: kaydedilmemiş ruhsatta önce kaydet, sonra yükle
+    const yukleListe = async (files) => {
+      for (const file of files) {
+        bildir(file.name + " yükleniyor...");
+        try { await db.dosyaYukle(r.id, file); } catch (err) { bildir(file.name + " yüklenemedi: " + err.message, true); }
+      }
       dosyaListesi(r, harita);
-    }
+      if (files.length) bildir("Yükleme bitti");
+    };
+    const yukle = async (ev) => {
+      const files = Array.from(ev.target.files || []); ev.target.value = "";
+      if (!files.length) return;
+      if (r.id) return yukleListe(files);
+      if (!f.reportValidity()) { bildir("Dosya yüklemeden önce zorunlu alanları doldurun (kurum adı).", true); return; }
+      BEKLEYEN_DOSYALAR = files;
+      bildir("Ruhsat kaydediliyor, ardından dosyalar yüklenecek...");
+      f.requestSubmit();
+    };
+    $("#foto").onchange = yukle; $("#dosya").onchange = yukle;
+    $("#dxfYukle").onclick = () => $("#dosya").click();
+    if (r.id) {
+      dosyaListesi(r, harita);
+      if (BEKLEYEN_DOSYALAR.length) { const fl = BEKLEYEN_DOSYALAR; BEKLEYEN_DOSYALAR = []; yukleListe(fl); }
+    } else $("#dosyalar").innerHTML = '<p class="bos">Henüz dosya yok.</p>';
   }
 
   async function dosyaListesi(r, harita) {
