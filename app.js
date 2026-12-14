@@ -106,8 +106,9 @@
       async ruhsat(id) { return oku("ruhsatlar", []).find((r) => r.id === id); },
       async ruhsatKaydet(r) {
         const l = oku("ruhsatlar", []);
-        if (r.id) { const i = l.findIndex((x) => x.id === r.id); l[i] = Object.assign({}, l[i], r); yaz("ruhsatlar", l); return l[i]; }
-        const y = Object.assign({ id: uuid(), created_at: new Date().toISOString() }, r); l.push(y); yaz("ruhsatlar", l); return y;
+        if (r.id) { const i = l.findIndex((x) => x.id === r.id); l[i] = Object.assign({}, l[i], r, { ruhsat_no: l[i].ruhsat_no }); yaz("ruhsatlar", l); return l[i]; }
+        const no = l.reduce((m, x) => Math.max(m, parseInt(x.ruhsat_no, 10) || 0), 0) + 1;
+        const y = Object.assign({ id: uuid(), created_at: new Date().toISOString() }, r, { ruhsat_no: String(no) }); l.push(y); yaz("ruhsatlar", l); return y;
       },
       async ruhsatSil(id) { yaz("ruhsatlar", oku("ruhsatlar", []).filter((r) => r.id !== id)); localStorage.removeItem("kr_dosya_" + id); },
       async pozlar() { return oku("pozlar", null) || H.VARSAYILAN_POZLAR.map((p, i) => Object.assign({ id: i + 1 }, p)); },
@@ -247,6 +248,7 @@
     ALAN_TEXT.concat(ALAN_TARIH, ["transe_uzunlugu"])
       .forEach((k) => { if (f[k]) f[k].value = r[k] ?? ""; });
     f.nakit_alindi.checked = !!r.nakit_alindi; f.teminat_alindi.checked = !!r.teminat_alindi; f.harc_muaf.checked = !!r.harc_muaf;
+    f.ruhsat_no.readOnly = true; f.ruhsat_no.placeholder = "Kaydedince otomatik verilir";
     if (r.id) $("#kayitBilgi").textContent = "Oluşturan: " + (r.olusturan || "-") + " · Son güncelleyen: " + (r.guncelleyen || "-") + (r.updated_at ? " (" + new Date(r.updated_at).toLocaleString("tr-TR") + ")" : "");
     $("#sil").hidden = !r.id;
     if (kurumMu()) {
@@ -346,9 +348,20 @@
     const adresDoldur = async (merkez) => {
       try {
         const u = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=tr&lat=" + merkez[0] + "&lon=" + merkez[1];
-        const a = ((await (await fetch(u)).json()) || {}).address || {};
+        const j = (await (await fetch(u)).json()) || {};
+        const a = j.address || {};
+        // İlçe bazen farklı anahtarda gelir; yoksa tam adresten il adının hemen öncesindeki parçayı al
+        let ilce = a.town || a.city_district || a.district || a.county || a.municipality || a.state_district;
+        const il = a.province || a.state || a.city;
+        if (!ilce && j.display_name && il) {
+          const parcalar = j.display_name.split(",").map((x) => x.trim());
+          const i = parcalar.indexOf(il);
+          const aday = i > 0 ? parcalar[i - 1] : "";
+          if (aday && !/mahalle|sokak|cadde|bulvar|^\d+$/i.test(aday) && aday !== a.suburb && aday !== a.road) ilce = aday;
+        }
+        if (!ilce && a.city && a.city !== il) ilce = a.city;
         const doldur = (alan, deger) => { if (deger && !f[alan].value.trim()) f[alan].value = String(deger).toLocaleUpperCase("tr-TR"); };
-        doldur("ilce", a.town || a.city_district || a.district || a.county);
+        doldur("ilce", ilce);
         doldur("mahalle", (a.suburb || a.neighbourhood || a.quarter || a.village || "").replace(/\s*Mahallesi$/i, ""));
         if (a.road && !f.cadde_sokak.value.trim()) f.cadde_sokak.value = a.road;
       } catch (e) { bildir("Adres bilgisi otomatik bulunamadı; elle girin.", true); }
@@ -381,6 +394,7 @@
       const sonuc = guncelle();
       const kayit = {};
       ALAN_TEXT.forEach((k) => (kayit[k] = f[k].value.trim() || null));
+      delete kayit.ruhsat_no; // numarayı veritabanı verir
       kayit.nakit_alindi = f.nakit_alindi.checked; kayit.teminat_alindi = f.teminat_alindi.checked; kayit.harc_muaf = f.harc_muaf.checked;
       kayit.gorusler = gorusleriOku();
       kayit.cizim = harita ? harita.cizim() : (r.cizim || null);
@@ -716,9 +730,10 @@
   // ---------- Excel ----------
   function excelAktar(l) {
     if (!window.XLSX) return bildir("Excel kütüphanesi yüklenemedi (internet bağlantısını kontrol edin).", true);
+    l = l.slice().sort((a, b) => (parseInt(a.ruhsat_no, 10) || 1e12) - (parseInt(b.ruhsat_no, 10) || 1e12));
     const ana = l.map((r) => {
       const t = r.toplamlar || {};
-      return { "Ruhsat No": r.ruhsat_no, "Kurum": r.kurum_adi, "Ruhsat Tipi": r.ruhsat_tipi, "Durum": r.durum,
+      return { "Ruhsat No": parseInt(r.ruhsat_no, 10) || r.ruhsat_no, "Kurum": r.kurum_adi, "İlçe": r.ilce, "Mahalle": r.mahalle, "Cadde/Sokak": r.cadde_sokak, "Kazı Nedeni": r.kazi_nedeni, "Ruhsat Tipi": r.ruhsat_tipi, "Durum": r.durum,
         "Başvuru Tarihi": r.basvuru_tarihi, "Kazı Başlangıç": r.baslangic, "Kazı Bitiş": r.bitis, "Güzergah": r.guzergah,
         "Tranşe Uzunluğu (m)": r.transe_uzunlugu, "Metraj (m²)": t.metraj, "Teminat": t.teminat, "İrat": t.irat,
         "Malzeme Zayiat": t.zayiat, "Harç": t.harc, "Kontrollük": t.kontrolluk, "TOPLAM": t.toplam,
@@ -733,7 +748,7 @@
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ana), "Ruhsatlar");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(kal), "YFZ Kalemleri");
-    XLSX.writeFile(wb, "kazi-ruhsatlari-" + bugun() + ".xlsx");
+    XLSX.writeFile(wb, "ruhsat-defteri-" + bugun() + ".xlsx");
   }
 
   // ---------- yönlendirme ----------

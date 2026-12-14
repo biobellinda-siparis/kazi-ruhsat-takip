@@ -167,6 +167,39 @@ grant usage, select on all sequences in schema public to authenticated;
 grant execute on function public.benim_rolum(), public.benim_kurumum(), public.ruhsat_dosya_yetkisi(text) to authenticated;
 revoke all on public.ruhsatlar, public.poz_fiyatlari, public.ayarlar, public.kullanicilar, public.taahhutler from anon;
 
+-- Ruhsat numarası otomatik
+create sequence if not exists public.ruhsat_no_seq start 1;
+grant usage, select on sequence public.ruhsat_no_seq to authenticated;
+
+-- Numarası olmayan eski kayıtlara kayıt sırasıyla numara ver
+do $$
+declare r record;
+begin
+  for r in select id from public.ruhsatlar where ruhsat_no is null or ruhsat_no = '' order by created_at loop
+    update public.ruhsatlar set ruhsat_no = nextval('public.ruhsat_no_seq')::text where id = r.id;
+  end loop;
+end $$;
+
+-- Elle girilmiş sayısal numaralar varsa sıradaki numara onların üstünden devam etsin
+select setval('public.ruhsat_no_seq', greatest(
+  coalesce((select max(ruhsat_no::bigint) from public.ruhsatlar where ruhsat_no ~ '^[0-9]+$'), 0),
+  (select case when is_called then last_value else last_value - 1 end from public.ruhsat_no_seq), 0) + 1, false);
+
+-- Yeni kayıtta numarayı veritabanı verir (aynı anda kaydedilse de çakışmaz); sonradan değiştirilemez
+create or replace function public.ruhsat_no_ver() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.ruhsat_no := nextval('public.ruhsat_no_seq')::text;
+  else
+    new.ruhsat_no := old.ruhsat_no;
+  end if;
+  return new;
+end $$;
+drop trigger if exists ruhsat_no_ver on public.ruhsatlar;
+-- "z_" öneki: kurum_alan_koru tetikleyicisinden sonra çalışsın
+drop trigger if exists z_ruhsat_no_ver on public.ruhsatlar;
+create trigger z_ruhsat_no_ver before insert or update on public.ruhsatlar for each row execute function public.ruhsat_no_ver();
+
 -- 2026 ayarları ve poz fiyatları (RUHSAT HESAPLAMA 2026.xlsx)
 insert into public.ayarlar (id, deger) values (1, '{"zayiat_orani":0.12,"harc_orani":0.002,"k1_ust":30,"k1":1324.7,"k2_ust":100,"k2":2644.35,"k3_baz":2107,"k3_birim":17.58,"koordinat":"EPSG:5254","ruhsat_sefi":"","mudur_yardimcisi":"","mudur":"","mudurluk":"ALTYAPI KOORDİNASYON ŞUBE MÜDÜRLÜĞÜ","kurum_basligi":"BÜYÜKŞEHİR BELEDİYE BAŞKANLIĞINA"}')
 on conflict (id) do nothing;
