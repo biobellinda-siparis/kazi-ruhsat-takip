@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1f4e79">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>Kazı Ruhsat Takip</title>
 <link rel="stylesheet" href="lib/leaflet.css">
 <link rel="stylesheet" href="style.css">
@@ -13,7 +17,9 @@
   <div class="baslik">Kazı Ruhsat Takip</div>
   <nav id="menu" hidden>
     <button data-git="liste">Ruhsatlar</button>
+    <button data-git="harita">Harita</button>
     <button data-git="pozlar" class="ibb">Poz fiyatları</button>
+    <button data-git="kullanicilar" class="ibb">Kullanıcılar <span id="bekleyenSayi" class="rozet" hidden></span></button>
     <span id="kullanici" class="kullanici"></span>
     <button id="cikis" class="ikincil">Çıkış</button>
   </nav>
@@ -36,7 +42,49 @@
       <button type="submit">Giriş</button>
       <p class="hata" id="girisHata"></p>
     </form>
-    <p class="kucuk">Hesabı olmayan ekip üyeleri yöneticiden kullanıcı açmasını istemeli.</p>
+    <p class="kucuk">Hesabınız yok mu? <a href="#/kayit">Hesap başvurusu yapın</a>. Başvurunuz Altyapı Koordinasyon tarafından onaylanınca giriş yapabilirsiniz.</p>
+  </section>
+</template>
+
+<template id="t-kayit">
+  <section class="kart giris">
+    <h2>Hesap başvurusu</h2>
+    <form id="kayitForm">
+      <label>Ad soyad <input name="ad_soyad" required autocomplete="name"></label>
+      <label>Kurum adı <input name="kurum" required placeholder="ör. İSKİ GENEL MÜDÜRLÜĞÜ"></label>
+      <label>Telefon <input name="telefon" type="tel" autocomplete="tel"></label>
+      <label>E-posta <input type="email" name="email" required autocomplete="username"></label>
+      <label>Şifre (en az 8 karakter) <input type="password" name="sifre" required minlength="8" autocomplete="new-password"></label>
+      <label>Şifre tekrar <input type="password" name="sifre2" required minlength="8" autocomplete="new-password"></label>
+      <button type="submit">Başvur</button>
+      <p class="hata" id="kayitHata"></p>
+    </form>
+    <p class="kucuk"><a href="#/">← Girişe dön</a></p>
+  </section>
+</template>
+
+<template id="t-kullanicilar">
+  <section class="kart">
+    <h2>Kullanıcılar</h2>
+    <p class="kucuk">Giriş ekranından başvuran kişiler burada "Onay bekliyor" olarak görünür. Rolünü ve kurumunu seçip Kaydet'e basın. Kurum adı, ruhsatlardaki talep sahibi adıyla birebir aynı olmalıdır.</p>
+    <div class="tablo-kap">
+      <table class="hesap">
+        <thead><tr><th>Ad soyad / e-posta</th><th>Başvurduğu kurum</th><th>Rol</th><th>Kurum adı</th><th></th></tr></thead>
+        <tbody id="kullaniciSatirlar"></tbody>
+      </table>
+    </div>
+  </section>
+</template>
+
+<template id="t-genel-harita">
+  <section class="kart">
+    <div class="satir-bas">
+      <h2>Tüm ruhsatlar haritası</h2>
+      <label class="onay"><input type="checkbox" id="sadeceAktif" checked> Yalnızca devam eden ve başlayacak kazılar</label>
+    </div>
+    <div id="genelHarita" class="harita buyuk"></div>
+    <div class="lejant kucuk"><span style="background:#ef6c00"></span>Başvuru / Onaylandı <span style="background:#d62828"></span>Kazı sürüyor <span style="background:#2e7d32"></span>Tamamlandı <span style="background:#777"></span>İptal</div>
+    <div id="cakismaListe"></div>
   </section>
 </template>
 
@@ -58,6 +106,7 @@
       <button id="yeni">+ Yeni ruhsat</button>
       <button id="excel" class="ikincil">📊 Ruhsat defteri (Excel)</button>
     </div>
+    <div id="pano" class="pano"></div>
     <div id="ozet" class="ozet"></div>
     <div id="liste" class="liste"></div>
   </section>
@@ -112,6 +161,7 @@
       </div>
       <div id="harita" class="harita"></div>
       <div id="dxfKatmanlar" class="dxf-katmanlar" hidden></div>
+      <div id="cakisma" class="cakisma" hidden></div>
       <p class="kucuk">Çizim uzunluğu tranşe uzunluğuna yazılır. Yüklenen DXF dosyaları haritada mavi gösterilir; DWG dosyaları saklanır ama haritada gösterilemez (koordinat sistemi Poz fiyatları &gt; Ayarlar sayfasından seçilir).</p>
 
       <h3>Metraj ve YFZ hesabı</h3>
@@ -123,6 +173,13 @@
       </div>
       <button type="button" id="kalemEkle" class="ikincil">+ YFZ satırı ekle</button>
       <div id="toplamlar" class="toplamlar"></div>
+
+      <h3>AYBİS aktarımı</h3>
+      <div class="izgara">
+        <label class="onay"><input type="checkbox" name="aybis_girildi"> AYBİS'e girildi</label>
+        <label>AYBİS ruhsat / başvuru no <input name="aybis_no"></label>
+        <label>AYBİS'e giriş tarihi <input type="date" name="aybis_tarihi"></label>
+      </div>
 
       <div class="ibb"><h3>Ödeme</h3>
       <div class="odeme">

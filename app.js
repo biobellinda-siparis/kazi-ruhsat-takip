@@ -5,8 +5,8 @@
   const CFG = window.APP_CONFIG || {};
   const DURUMLAR = ["Başvuru", "Onaylandı", "Kazı sürüyor", "Tamamlandı", "İptal"];
   const ODEME_TIPLERI = ["Toplu Nakit", "Kredi Nakit", "Teminat Nakit", "Toplu Teminat"];
-  const ALAN_TEXT = ["ruhsat_no", "yps_no", "birim_no", "talep_no", "kurum_adi", "kurum_birimi", "kurum_yetkili", "kurum_yetkili_unvan", "ruhsat_tipi", "durum", "ilce", "mahalle", "cadde_sokak", "bina", "kazi_nedeni", "guzergah", "bolge_sorumlusu", "form_notu", "notlar", "nakit_odeme_tipi", "teminat_odeme_tipi"];
-  const ALAN_TARIH = ["kayit_tarihi", "basvuru_tarihi", "baslangic", "bitis"];
+  const ALAN_TEXT = ["ruhsat_no", "yps_no", "birim_no", "talep_no", "kurum_adi", "kurum_birimi", "kurum_yetkili", "kurum_yetkili_unvan", "ruhsat_tipi", "durum", "ilce", "mahalle", "cadde_sokak", "bina", "kazi_nedeni", "guzergah", "bolge_sorumlusu", "form_notu", "notlar", "nakit_odeme_tipi", "teminat_odeme_tipi", "aybis_no"];
+  const ALAN_TARIH = ["kayit_tarihi", "basvuru_tarihi", "baslangic", "bitis", "aybis_tarihi"];
   const TAAHHUT_METNI = "Bu uygulamayı yalnızca AYBİS sistemine erişim sağlanamadığı için kullandığımı; bu uygulama üzerinden yaptığım ruhsat başvurusunu AYBİS'e erişim sağlandığında AYBİS'e de gireceğimi; aksi halde bu uygulamaya girilen bilgilerin geçersiz sayılacağını ve kazı yapılan alanda ruhsatsız çalışma nedeniyle cezai işlem uygulanacağını okudum, anladım ve kabul ediyorum.";
   const TIPLER = ["Normal", "Acil", "Abone bağlantısı", "Yatay delgi"];
   const BUCKET = "ruhsat-dosyalari";
@@ -60,6 +60,14 @@
         return kontrol(await sb.from("kullanicilar").select("rol, kurum_adi").eq("id", u.user.id).maybeSingle());
       },
       async taahhutKaydet(email, kurum) { kontrol(await sb.from("taahhutler").insert({ email, kurum_adi: kurum, metin: TAAHHUT_METNI })); },
+      async kayitOl(email, sifre, meta) {
+        const { data, error } = await sb.auth.signUp({ email, password: sifre, options: { data: meta } });
+        if (error) throw error;
+        if (data.session) await sb.auth.signOut();
+        return { onayGerekli: !data.session };
+      },
+      async kullanicilar() { return kontrol(await sb.from("kullanicilar").select("*").order("created_at", { ascending: false })); },
+      async kullaniciGuncelle(id, k) { kontrol(await sb.from("kullanicilar").update(k).eq("id", id)); },
       async ruhsatlar() { return kontrol(await sb.from("ruhsatlar").select("*").order("created_at", { ascending: false })); },
       async ruhsat(id) { return kontrol(await sb.from("ruhsatlar").select("*").eq("id", id).single()); },
       async ruhsatKaydet(r) {
@@ -101,6 +109,9 @@
       async giris(e, s, tur) { yaz("oturum", e); yaz("profil", { rol: tur || "ibb", kurum_adi: tur === "kurum" ? "DENEME KURUMU" : null }); },
       async cikis() { localStorage.removeItem("kr_oturum"); },
       async profil() { return oku("profil", { rol: "ibb", kurum_adi: null }); },
+      async kayitOl(email, sifre, meta) { const l = oku("kullanicilar", []); l.unshift(Object.assign({ id: uuid(), email, rol: "bekliyor", talep_kurum: meta.kurum, created_at: new Date().toISOString() }, meta)); yaz("kullanicilar", l); return { onayGerekli: false }; },
+      async kullanicilar() { return oku("kullanicilar", []); },
+      async kullaniciGuncelle(id, k) { yaz("kullanicilar", oku("kullanicilar", []).map((u) => (u.id === id ? Object.assign({}, u, k) : u))); },
       async taahhutKaydet(email, kurum) { const l = oku("taahhutler", []); l.push({ email, kurum, metin: TAAHHUT_METNI, zaman: new Date().toISOString() }); yaz("taahhutler", l); },
       async ruhsatlar() { return oku("ruhsatlar", []).sort((a, b) => (b.created_at > a.created_at ? 1 : -1)); },
       async ruhsat(id) { return oku("ruhsatlar", []).find((r) => r.id === id); },
@@ -151,10 +162,35 @@
       catch (err) { $("#girisHata").textContent = "Giriş yapılamadı: e-posta veya şifre hatalı."; return; }
       let pr = null;
       try { pr = await db.profil(); } catch (err) { /* aşağıda ele alınır */ }
-      if (!pr) { await db.cikis(); $("#girisHata").textContent = "Hesabınıza yetki tanımlanmamış. Altyapı Koordinasyon ile iletişime geçin."; return; }
+      if (!pr || pr.rol === "bekliyor") { await db.cikis(); $("#girisHata").textContent = "Hesabınız henüz onaylanmadı. Onaylanınca giriş yapabilirsiniz."; return; }
+      if (pr.rol === "pasif") { await db.cikis(); $("#girisHata").textContent = "Hesabınız devre dışı bırakılmış. Altyapı Koordinasyon ile iletişime geçin."; return; }
       if (pr.rol !== tur) { await db.cikis(); $("#girisHata").textContent = pr.rol === "kurum" ? "Bu hesap bir kurum hesabıdır. 'Kurum' seçerek giriş yapın." : "Bu hesap İBB personel hesabıdır. 'İBB personeli' seçerek giriş yapın."; return; }
       sessionStorage.removeItem("kr_taahhut");
       await basla();
+    };
+  }
+
+  // ---------- hesap başvurusu ----------
+  function kayitEkrani() {
+    $("#menu").hidden = true;
+    sablon("t-kayit");
+    $("#kayitForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target, h = $("#kayitHata"); h.textContent = "";
+      if (f.sifre.value !== f.sifre2.value) { h.textContent = "Şifreler aynı değil."; return; }
+      const btn = $("button", f); btn.disabled = true;
+      try {
+        const s = await db.kayitOl(f.email.value.trim(), f.sifre.value, { ad_soyad: f.ad_soyad.value.trim(), kurum: f.kurum.value.trim(), telefon: f.telefon.value.trim() });
+        const kart = $(".kart"); kart.innerHTML = "";
+        const h2 = document.createElement("h2"); h2.textContent = "Başvurunuz alındı";
+        const p1 = document.createElement("p");
+        p1.textContent = (s.onayGerekli ? "E-posta adresinize gelen bağlantıya tıklayarak adresinizi doğrulayın. " : "") + "Hesabınız Altyapı Koordinasyon tarafından onaylanınca giriş yapabilirsiniz.";
+        const a = document.createElement("a"); a.href = "#/"; a.textContent = "← Girişe dön";
+        kart.append(h2, p1, a);
+      } catch (err) {
+        h.textContent = /registered|exists/i.test(err.message) ? "Bu e-posta ile zaten bir hesap var." : /signups not allowed|disabled/i.test(err.message) ? "Hesap başvurusu şu an kapalı. Altyapı Koordinasyon ile iletişime geçin." : "Başvuru yapılamadı: " + err.message;
+        btn.disabled = false;
+      }
     };
   }
 
@@ -176,6 +212,11 @@
   }
 
   // ---------- liste ----------
+  const aybisBekliyor = (r) => !r.aybis_girildi && r.durum !== "İptal";
+  function sureKalan(r) {
+    if (!r.bitis || r.durum === "Tamamlandı" || r.durum === "İptal") return null;
+    return Math.round((new Date(r.bitis) - new Date(bugun())) / 86400000);
+  }
   function sureDurumu(r) {
     if (!r.bitis || r.durum === "Tamamlandı" || r.durum === "İptal") return "";
     const fark = Math.round((new Date(r.bitis) - new Date(bugun())) / 86400000);
@@ -202,6 +243,9 @@
     const sel = $("#durumFiltre");
     DURUMLAR.forEach((d) => sel.add(new Option(d, d)));
     sel.add(new Option("Ödemesi alınmamış", "_odenmedi"));
+    sel.add(new Option("AYBİS'e girilmemiş", "_aybis"));
+    sel.add(new Option("Süresi geçen / 3 gün kalan", "_sure"));
+    sel.add(new Option("Devam eden kazılar", "_aktif"));
     $("#yeni").onclick = () => git("#/ruhsat/yeni");
     let hepsi = [];
     try { hepsi = await db.ruhsatlar(); } catch (e) { bildir("Kayıtlar yüklenemedi: " + e.message, true); }
@@ -209,18 +253,40 @@
     $("#excel").onclick = () => excelAktar(hepsi);
     const ciz = () => {
       const q = $("#ara").value.toLocaleLowerCase("tr-TR"), d = sel.value;
-      const l = hepsi.filter((r) => (!d || r.durum === d || (d === "_odenmedi" && odemeEksik(r))) &&
-        (!q || [r.ruhsat_no, r.kurum_adi, r.guzergah, r.ruhsat_tipi].join(" ").toLocaleLowerCase("tr-TR").includes(q)));
+      const l = hepsi.filter((r) => (!d || r.durum === d || (d === "_odenmedi" && odemeEksik(r)) || (d === "_aybis" && aybisBekliyor(r)) ||
+          (d === "_sure" && sureKalan(r) !== null && sureKalan(r) <= 3) || (d === "_aktif" && r.durum === "Kazı sürüyor")) &&
+        (!q || [r.ruhsat_no, r.kurum_adi, r.guzergah, r.ruhsat_tipi, r.ilce, r.mahalle, r.cadde_sokak, r.aybis_no].join(" ").toLocaleLowerCase("tr-TR").includes(q)));
       const top = l.reduce((s, r) => s + (Number((r.toplamlar || {}).toplam) || 0), 0);
       $("#ozet").textContent = l.length + " ruhsat · Toplam tutar: " + tl(top) + " TL";
       $("#liste").innerHTML = l.length ? l.map((r) => `
         <a class="kayit" href="#/ruhsat/${esc(r.id)}">
-          <div class="k-ust"><b>${esc(r.ruhsat_no || "(no yok)")}</b> <span class="etiket">${esc(r.durum || "")}</span> ${sureDurumu(r)} ${odemeEtiket(r)}</div>
+          <div class="k-ust"><b>${esc(r.ruhsat_no || "(no yok)")}</b> <span class="etiket">${esc(r.durum || "")}</span> ${sureDurumu(r)} ${odemeEtiket(r)} ${aybisBekliyor(r) ? '<span class="etiket kirmizi">AYBİS bekliyor</span>' : r.aybis_girildi ? '<span class="etiket yesil">AYBİS ✓</span>' : ""}</div>
           <div>${esc(r.kurum_adi || "")}${r.ruhsat_tipi ? " · " + esc(r.ruhsat_tipi) : ""}</div>
-          <div class="kucuk">${esc((r.guzergah || "").slice(0, 120))}</div>
+          <div class="kucuk">${esc([r.ilce, r.mahalle, r.cadde_sokak].filter(Boolean).join(" / "))}${r.guzergah ? " · " + esc(r.guzergah.slice(0, 100)) : ""}</div>
           <div class="kucuk">${r.baslangic ? "Kazı: " + tarih(r.baslangic) + " - " + tarih(r.bitis) + " · " : ""}Metraj: ${sayi((r.toplamlar || {}).metraj)} m² · Toplam: ${tl((r.toplamlar || {}).toplam)} TL</div>
         </a>`).join("") : '<p class="bos">Kayıt yok.</p>';
     };
+    // özet panosu
+    const say = (fn) => hepsi.filter(fn).length;
+    const tutar = (fn) => hepsi.filter(fn).reduce((t, r) => t + (Number((r.toplamlar || {}).toplam) || 0), 0);
+    const ay = bugun().slice(0, 7);
+    const kartlar = [
+      ["Devam eden kazı", say((r) => r.durum === "Kazı sürüyor"), "_aktif", ""],
+      ["Süresi geçen / 3 gün kalan", say((r) => sureKalan(r) !== null && sureKalan(r) <= 3), "_sure", "kirmizi"],
+      ["Ödemesi alınmamış", say(odemeEksik), "_odenmedi", "turuncu"],
+      ["AYBİS'e girilmemiş", say(aybisBekliyor), "_aybis", "kirmizi"],
+      ["Bu ay başvuru", say((r) => (r.basvuru_tarihi || "").startsWith(ay)), "", ""],
+      ["Bu ay tutar (TL)", tl(tutar((r) => (r.basvuru_tarihi || "").startsWith(ay))), "", ""]
+    ];
+    const pano = $("#pano"); pano.innerHTML = "";
+    kartlar.forEach(([ad, deger, filtre, renk]) => {
+      const k = document.createElement(filtre ? "button" : "div"); k.type = "button";
+      k.className = "pano-kart " + renk;
+      const b = document.createElement("b"); b.textContent = deger; const sp = document.createElement("span"); sp.textContent = ad;
+      k.append(b, sp);
+      if (filtre) k.onclick = () => { sel.value = sel.value === filtre ? "" : filtre; ciz(); };
+      pano.appendChild(k);
+    });
     $("#ara").oninput = ciz; sel.onchange = ciz; ciz();
   }
 
@@ -243,11 +309,12 @@
       try { r = await db.ruhsat(id); } catch (e) { r = null; }
       if (!r) { bildir("Ruhsat bulunamadı", true); return git("#/"); }
     }
-    try { datalistDoldur(await db.ruhsatlar()); } catch (e) { /* önemli değil */ }
+    let digerRuhsatlar = [];
+    try { digerRuhsatlar = await db.ruhsatlar(); datalistDoldur(digerRuhsatlar); } catch (e) { /* önemli değil */ }
     $("#formBaslik").textContent = r.id ? "Ruhsat " + (r.ruhsat_no || "") : "Yeni ruhsat";
     ALAN_TEXT.concat(ALAN_TARIH, ["transe_uzunlugu"])
       .forEach((k) => { if (f[k]) f[k].value = r[k] ?? ""; });
-    f.nakit_alindi.checked = !!r.nakit_alindi; f.teminat_alindi.checked = !!r.teminat_alindi; f.harc_muaf.checked = !!r.harc_muaf;
+    f.nakit_alindi.checked = !!r.nakit_alindi; f.teminat_alindi.checked = !!r.teminat_alindi; f.harc_muaf.checked = !!r.harc_muaf; f.aybis_girildi.checked = !!r.aybis_girildi;
     f.ruhsat_no.readOnly = true; f.ruhsat_no.placeholder = "Kaydedince otomatik verilir";
     if (r.id) $("#kayitBilgi").textContent = "Oluşturan: " + (r.olusturan || "-") + " · Son güncelleyen: " + (r.guncelleyen || "-") + (r.updated_at ? " (" + new Date(r.updated_at).toLocaleString("tr-TR") + ")" : "");
     $("#sil").hidden = !r.id;
@@ -339,7 +406,12 @@
       });
       guncelle();
     };
+    const cakismaKontrol = () => {
+      try { cakismaYaz($("#cakisma"), cakismalar(Object.assign({}, r, { baslangic: f.baslangic.value, bitis: f.bitis.value }), harita ? harita.cizim() : r.cizim, digerRuhsatlar)); }
+      catch (e) { /* çakışma kontrolü yapılamadı */ }
+    };
     const harita = haritaKur(r, (m, kaynak) => {
+      setTimeout(cakismaKontrol, 0);
       const yeni = String(Math.round(m * 100) / 100), eski = f.transe_uzunlugu.value.trim();
       if (!m || eski === yeni) return;
       if (kaynak !== "dxf" && eski && !window.confirm("Tranşe uzunluğu çizime göre " + sayi(m) + " m olarak güncellensin mi? (Şu an: " + eski + " m)")) return;
@@ -369,6 +441,7 @@
     const dxfIsle = async (info) => {
       if (info.katmanSecildi && info.uzunluk) { transeUygula(info.uzunluk); bildir("Güzergah çizimden alındı: " + sayi(info.uzunluk) + " m"); }
       else bildir("Çizimde güzergah katmanı bulunamadı. Haritanın altındaki listeden güzergah katmanını işaretleyin.", true);
+      cakismaKontrol();
       if (info.merkez) await adresDoldur(info.merkez);
       f.requestSubmit();
     };
@@ -377,6 +450,8 @@
     if (!(r.kalemler || []).length) satirEkle();
     $("#kalemEkle").onclick = () => { satirEkle(); };
     f.oninput = guncelle; f.onchange = guncelle;
+    f.baslangic.addEventListener("change", cakismaKontrol); f.bitis.addEventListener("change", cakismaKontrol);
+    cakismaKontrol();
     guncelle();
 
     $("#yazdir").onclick = async () => {
@@ -395,7 +470,8 @@
       const kayit = {};
       ALAN_TEXT.forEach((k) => (kayit[k] = f[k].value.trim() || null));
       delete kayit.ruhsat_no; // numarayı veritabanı verir
-      kayit.nakit_alindi = f.nakit_alindi.checked; kayit.teminat_alindi = f.teminat_alindi.checked; kayit.harc_muaf = f.harc_muaf.checked;
+      kayit.nakit_alindi = f.nakit_alindi.checked; kayit.teminat_alindi = f.teminat_alindi.checked; kayit.harc_muaf = f.harc_muaf.checked; kayit.aybis_girildi = f.aybis_girildi.checked;
+      if (kayit.aybis_girildi && !kayit.aybis_tarihi) kayit.aybis_tarihi = bugun();
       kayit.gorusler = gorusleriOku();
       kayit.cizim = harita ? harita.cizim() : (r.cizim || null);
       ALAN_TARIH.forEach((k) => (kayit[k] = f[k].value || null));
@@ -488,6 +564,146 @@
     }
   }
 
+  // ---------- güzergah geometrisi ve çakışma ----------
+  const ruhsatGeo = (c) => (c ? [].concat(c.parcalar || [], c.dxf_geo || []).filter((p) => Array.isArray(p) && p.length > 1) : []);
+  function cizgilerArasiMesafe(A, B) {
+    // metre cinsinden yaklaşık en kısa mesafe (iki çoklu çizgi arasında)
+    const lat0 = (A[0][0] + B[0][0]) / 2 * Math.PI / 180, kx = 111320 * Math.cos(lat0), ky = 110540;
+    const xy = (p) => [p[1] * kx, p[0] * ky];
+    const a = A.map(xy), b = B.map(xy);
+    const nokta = (p, s1, s2) => {
+      const dx = s2[0] - s1[0], dy = s2[1] - s1[1], l = dx * dx + dy * dy;
+      let t = l ? ((p[0] - s1[0]) * dx + (p[1] - s1[1]) * dy) / l : 0; t = Math.max(0, Math.min(1, t));
+      return Math.hypot(p[0] - s1[0] - t * dx, p[1] - s1[1] - t * dy);
+    };
+    const kesisir = (p1, p2, p3, p4) => {
+      const d = (u, v, w) => (w[0] - u[0]) * (v[1] - u[1]) - (w[1] - u[1]) * (v[0] - u[0]);
+      const d1 = d(p3, p4, p1), d2 = d(p3, p4, p2), d3 = d(p1, p2, p3), d4 = d(p1, p2, p4);
+      return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+    };
+    let min = Infinity;
+    for (let i = 1; i < a.length; i++) for (let j = 1; j < b.length; j++) {
+      if (kesisir(a[i - 1], a[i], b[j - 1], b[j])) return 0;
+      min = Math.min(min, nokta(a[i - 1], b[j - 1], b[j]), nokta(a[i], b[j - 1], b[j]), nokta(b[j - 1], a[i - 1], a[i]), nokta(b[j], a[i - 1], a[i]));
+    }
+    return min;
+  }
+  const CAKISMA_M = 15;
+  function cakismalar(r, cizim, digerleri) {
+    const g1 = ruhsatGeo(cizim); if (!g1.length) return [];
+    const sonuc = [];
+    digerleri.forEach((o) => {
+      if (o.id === r.id || o.durum === "İptal" || o.durum === "Tamamlandı") return;
+      const tarihli = r.baslangic && r.bitis && o.baslangic && o.bitis;
+      if (tarihli && !(r.baslangic <= o.bitis && o.baslangic <= r.bitis)) return;
+      const g2 = ruhsatGeo(o.cizim); if (!g2.length) return;
+      let min = Infinity;
+      g1.forEach((a) => g2.forEach((b) => { min = Math.min(min, cizgilerArasiMesafe(a, b)); }));
+      if (min <= CAKISMA_M) sonuc.push({ r: o, mesafe: min, tarihli });
+    });
+    return sonuc;
+  }
+  function cakismaYaz(kap, liste) {
+    if (!kap) return;
+    kap.hidden = !liste.length; kap.innerHTML = "";
+    if (!liste.length) return;
+    const b = document.createElement("b"); b.textContent = "⚠ Güzergah çakışması: bu güzergahın " + CAKISMA_M + " m yakınında başka kazılar var";
+    kap.appendChild(b);
+    liste.forEach((c) => {
+      const d = document.createElement("div");
+      const a = document.createElement("a"); a.href = "#/ruhsat/" + encodeURIComponent(c.r.id); a.textContent = "Ruhsat " + (c.r.ruhsat_no || "-") + " · " + (c.r.kurum_adi || "");
+      d.appendChild(a);
+      d.appendChild(document.createTextNode(" · " + (c.r.baslangic ? tarih(c.r.baslangic) + " - " + tarih(c.r.bitis) : "tarih girilmemiş") + " · " + (c.mesafe < 1 ? "kesişiyor" : "≈ " + Math.round(c.mesafe) + " m")));
+      kap.appendChild(d);
+    });
+  }
+
+  async function genelHaritaEkrani() {
+    sablon("t-genel-harita");
+    let hepsi = [];
+    try { hepsi = await db.ruhsatlar(); } catch (e) { bildir("Kayıtlar yüklenemedi: " + e.message, true); }
+    const map = L.map("genelHarita").setView([41.015, 28.98], 10);
+    const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap katkıcıları" }).addTo(map);
+    const uydu = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "© Esri" });
+    L.control.layers({ "Harita": osm, "Uydu": uydu }).addTo(map);
+    const katman = L.featureGroup().addTo(map);
+    const renk = (d) => (d === "Kazı sürüyor" ? "#d62828" : d === "Tamamlandı" ? "#2e7d32" : d === "İptal" ? "#777" : "#ef6c00");
+    let ilk = true;
+    const ciz = () => {
+      katman.clearLayers();
+      const aktif = $("#sadeceAktif").checked;
+      const l = hepsi.filter((r) => !aktif || (r.durum !== "Tamamlandı" && r.durum !== "İptal" && (!r.bitis || r.bitis >= bugun())));
+      l.forEach((r) => ruhsatGeo(r.cizim).forEach((g) => {
+        const pl = L.polyline(g, { color: renk(r.durum), weight: 5, opacity: 0.85 }).addTo(katman);
+        const div = document.createElement("div");
+        const a = document.createElement("a"); a.href = "#/ruhsat/" + encodeURIComponent(r.id); a.textContent = "Ruhsat " + (r.ruhsat_no || "-");
+        const t = document.createElement("div");
+        t.textContent = [r.kurum_adi, r.durum, [r.ilce, r.mahalle, r.cadde_sokak].filter(Boolean).join(" / "), r.baslangic ? tarih(r.baslangic) + " - " + tarih(r.bitis) : ""].filter(Boolean).join(" · ");
+        div.append(a, t); pl.bindPopup(div);
+      }));
+      const b = katman.getBounds();
+      if (ilk && b.isValid()) { map.fitBounds(b.pad(0.1)); ilk = false; }
+      // çakışan çiftler
+      const ciftler = [];
+      for (let i = 0; i < l.length; i++) cakismalar(l[i], l[i].cizim, l.slice(i + 1)).forEach((c) => ciftler.push([l[i], c]));
+      const kap = $("#cakismaListe"); kap.innerHTML = "";
+      if (ciftler.length) {
+        const h = document.createElement("h3"); h.textContent = "⚠ Çakışan güzergahlar (" + ciftler.length + ")"; kap.appendChild(h);
+        ciftler.forEach(([a, c]) => {
+          const d = document.createElement("div"); d.className = "kucuk";
+          const l1 = document.createElement("a"); l1.href = "#/ruhsat/" + encodeURIComponent(a.id); l1.textContent = "Ruhsat " + (a.ruhsat_no || "-") + " (" + (a.kurum_adi || "") + ")";
+          const l2 = document.createElement("a"); l2.href = "#/ruhsat/" + encodeURIComponent(c.r.id); l2.textContent = "Ruhsat " + (c.r.ruhsat_no || "-") + " (" + (c.r.kurum_adi || "") + ")";
+          d.append(l1, document.createTextNode(" ↔ "), l2, document.createTextNode(" · " + (c.mesafe < 1 ? "kesişiyor" : "≈ " + Math.round(c.mesafe) + " m")));
+          kap.appendChild(d);
+        });
+      }
+    };
+    $("#sadeceAktif").onchange = ciz;
+    ciz();
+    setTimeout(() => map.invalidateSize(), 200);
+    if (!katman.getLayers().length) bildir("Haritada gösterilecek güzergah yok. Güzergah, ruhsat ekranında çizilir ya da DXF ile yüklenir.");
+  }
+
+  // ---------- kullanıcılar ----------
+  async function bekleyenSay() {
+    try {
+      const n = (await db.kullanicilar()).filter((u) => u.rol === "bekliyor").length;
+      const r = $("#bekleyenSayi"); r.textContent = n; r.hidden = !n;
+    } catch (e) { /* tablo henüz güncellenmemiş olabilir */ }
+  }
+  async function kullaniciEkrani() {
+    sablon("t-kullanicilar");
+    let l = [];
+    try { l = await db.kullanicilar(); } catch (e) { bildir("Kullanıcılar yüklenemedi: " + e.message, true); return; }
+    let kurumlar = [];
+    try { kurumlar = (await db.ruhsatlar()).map((r) => r.kurum_adi); } catch (e) { /* önemli değil */ }
+    datalistDoldur(kurumlar.map((k) => ({ kurum_adi: k })).concat(l.filter((u) => u.kurum_adi).map((u) => ({ kurum_adi: u.kurum_adi }))));
+    const ROLLER = [["bekliyor", "Onay bekliyor"], ["kurum", "Kurum"], ["ibb", "İBB personeli"], ["pasif", "Devre dışı"]];
+    const tb = $("#kullaniciSatirlar");
+    l.sort((a, b) => (a.rol === "bekliyor" ? 0 : 1) - (b.rol === "bekliyor" ? 0 : 1));
+    l.forEach((u) => {
+      const tr = document.createElement("tr");
+      if (u.rol === "bekliyor") tr.className = "bekliyor";
+      tr.innerHTML = `<td><b class="ad"></b><div class="kucuk eposta"></div><div class="kucuk tel"></div></td><td class="talep"></td>
+        <td><select class="rol">${ROLLER.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></td>
+        <td><input class="kurum" list="kurumlar"></td><td><button type="button" class="kaydet">Kaydet</button></td>`;
+      $(".ad", tr).textContent = u.ad_soyad || ""; $(".eposta", tr).textContent = u.email || ""; $(".tel", tr).textContent = u.telefon || "";
+      $(".talep", tr).textContent = u.talep_kurum || "";
+      $(".rol", tr).value = u.rol; $(".kurum", tr).value = u.kurum_adi || (u.rol === "bekliyor" ? u.talep_kurum || "" : "");
+      const kurumAlan = () => { $(".kurum", tr).disabled = $(".rol", tr).value !== "kurum"; };
+      $(".rol", tr).onchange = kurumAlan; kurumAlan();
+      $(".kaydet", tr).onclick = async () => {
+        const rol = $(".rol", tr).value, kurum = $(".kurum", tr).value.trim();
+        if (rol === "kurum" && !kurum) return bildir("Kurum rolü için kurum adını yazın.", true);
+        if (u.email === KULLANICI && rol !== "ibb" && !window.confirm("Kendi yetkinizi kaldırıyorsunuz. Emin misiniz?")) return;
+        try { await db.kullaniciGuncelle(u.id, { rol, kurum_adi: rol === "kurum" ? kurum : null }); bildir("Kaydedildi"); u.rol = rol; tr.classList.toggle("bekliyor", rol === "bekliyor"); bekleyenSay(); }
+        catch (e) { bildir("Kaydedilemedi: " + e.message, true); }
+      };
+      tb.appendChild(tr);
+    });
+    if (!l.length) tb.innerHTML = '<tr><td colspan="5" class="bos">Kullanıcı yok.</td></tr>';
+  }
+
   // ---------- harita ----------
   function haritaKur(r, uzunlukDegisti) {
     const kap = $("#harita");
@@ -540,7 +756,7 @@
     $("#cizBasla").onclick = () => { aktif = []; butonlar(true); bildir("Haritada güzergah boyunca noktalara tıklayın, bitince 'Çizimi bitir'e basın."); };
     $("#cizGeri").onclick = () => { if (aktif) { aktif.pop(); ciz(); } };
     $("#cizBitir").onclick = () => { if (aktif && aktif.length > 1) parcalar.push(aktif); aktif = null; butonlar(false); uzunlukDegisti(ciz()); };
-    $("#cizTemizle").onclick = () => { if (!parcalar.length && !aktif) return; if (!window.confirm("Çizilen güzergah silinsin mi?")) return; parcalar = []; aktif = null; butonlar(false); ciz(); };
+    $("#cizTemizle").onclick = () => { if (!parcalar.length && !aktif) return; if (!window.confirm("Çizilen güzergah silinsin mi?")) return; parcalar = []; aktif = null; butonlar(false); ciz(); uzunlukDegisti(0, "temizle"); };
     ciz();
     if (parcalar.length) map.fitBounds(L.latLngBounds([].concat(...parcalar)).pad(0.3));
 
@@ -552,7 +768,14 @@
       return [lat, lng];
     };
     return {
-      cizim: () => (parcalar.length || dxfSecim.length ? { parcalar, uzunluk: Math.round(uzunluk() * 100) / 100, dxf_secim: dxfSecim, dxf_uzunluk: Math.round(dxfUzunluk() * 100) / 100 } : null),
+      cizim: () => {
+        if (!parcalar.length && !dxfSecim.length) return null;
+        // Seçili DXF katmanlarının geometrisini de sakla (genel harita ve çakışma kontrolü için)
+        const yuklu = dxfSecim.filter((k) => dxfKatmanlar[k]);
+        const dxf_geo = yuklu.length ? [].concat(...yuklu.map((k) => dxfKatmanlar[k].cizgiler.map((pl) => pl.getLatLngs().map((p) => [+p.lat.toFixed(6), +p.lng.toFixed(6)])))).slice(0, 400)
+          : (r.cizim && r.cizim.dxf_geo) || [];
+        return { parcalar, uzunluk: Math.round(uzunluk() * 100) / 100, dxf_secim: dxfSecim, dxf_uzunluk: Math.round(dxfUzunluk() * 100) / 100, dxf_geo };
+      },
       dxfTemizle: () => { dxfKatmani.clearLayers(); Object.keys(dxfKatmanlar).forEach((k) => delete dxfKatmanlar[k]); dxfPanel(); },
       dxfEkle(metin, ad, dosyaKey, odakla) {
         if (!window.DxfParser || !window.proj4) throw new Error("DXF okuyucu yüklenemedi");
@@ -738,7 +961,8 @@
         "Tranşe Uzunluğu (m)": r.transe_uzunlugu, "Metraj (m²)": t.metraj, "Teminat": t.teminat, "İrat": t.irat,
         "Malzeme Zayiat": t.zayiat, "Harç": t.harc, "Kontrollük": t.kontrolluk, "TOPLAM": t.toplam,
         "Nakit Kısım": nakitTutar(t), "Nakit Ödeme Tipi": r.nakit_odeme_tipi, "Nakit Alındı": r.nakit_alindi ? "Evet" : "Hayır",
-        "Teminat Ödeme Tipi": r.teminat_odeme_tipi, "Teminat Alındı": r.teminat_alindi ? "Evet" : "Hayır", "Notlar": r.notlar,
+        "Teminat Ödeme Tipi": r.teminat_odeme_tipi, "Teminat Alındı": r.teminat_alindi ? "Evet" : "Hayır",
+        "AYBİS'e Girildi": r.aybis_girildi ? "Evet" : "Hayır", "AYBİS No": r.aybis_no, "AYBİS Giriş Tarihi": r.aybis_tarihi, "Notlar": r.notlar,
         "Oluşturan": r.olusturan, "Son Güncelleyen": r.guncelleyen };
     });
     const kal = [];
@@ -754,31 +978,36 @@
   // ---------- yönlendirme ----------
   function git(h) { if (location.hash === h) yonlendir(); else location.hash = h; }
   function yonlendir() {
-    if (!KULLANICI) return girisEkrani();
     const h = location.hash;
-    $$("#menu button[data-git]").forEach((b) => b.classList.toggle("secili", (b.dataset.git === "pozlar") === h.startsWith("#/pozlar")));
+    if (!KULLANICI) return h.startsWith("#/kayit") ? kayitEkrani() : girisEkrani();
+    const bolum = h.startsWith("#/pozlar") ? "pozlar" : h.startsWith("#/harita") ? "harita" : h.startsWith("#/kullanicilar") ? "kullanicilar" : "liste";
+    $$("#menu button[data-git]").forEach((b) => b.classList.toggle("secili", b.dataset.git === bolum));
     const m = h.match(/^#\/ruhsat\/(.+)$/);
     if (m) return formEkrani(decodeURIComponent(m[1]));
-    if (h.startsWith("#/pozlar") && !kurumMu()) return pozEkrani();
+    if (bolum === "pozlar" && !kurumMu()) return pozEkrani();
+    if (bolum === "kullanicilar" && !kurumMu()) return kullaniciEkrani();
+    if (bolum === "harita") return genelHaritaEkrani();
     listeEkrani();
   }
 
   async function basla() {
     $("#demoUyari").hidden = !db.demo;
     KULLANICI = await db.oturum();
-    if (!KULLANICI) return girisEkrani();
+    if (!KULLANICI) return yonlendir();
     try { PROFIL = await db.profil(); } catch (e) { PROFIL = null; }
-    if (!PROFIL) { await db.cikis(); KULLANICI = null; return girisEkrani(); }
+    if (!PROFIL || (PROFIL.rol !== "ibb" && PROFIL.rol !== "kurum")) { await db.cikis(); KULLANICI = null; return girisEkrani(); }
     document.body.classList.toggle("rol-kurum", kurumMu());
     if (kurumMu() && sessionStorage.getItem("kr_taahhut") !== KULLANICI) return taahhutEkrani();
     try { await veriYukle(); } catch (e) { bildir("Fiyatlar yüklenemedi: " + e.message, true); }
     $("#menu").hidden = false;
     $("#kullanici").textContent = KULLANICI + (kurumMu() ? " · " + (PROFIL.kurum_adi || "") : "");
+    if (!kurumMu()) bekleyenSay();
     yonlendir();
   }
 
-  $$("#menu button[data-git]").forEach((b) => (b.onclick = () => git(b.dataset.git === "pozlar" ? "#/pozlar" : "#/")));
+  $$("#menu button[data-git]").forEach((b) => (b.onclick = () => git(b.dataset.git === "liste" ? "#/" : "#/" + b.dataset.git)));
   $("#cikis").onclick = async () => { await db.cikis(); sessionStorage.removeItem("kr_taahhut"); KULLANICI = null; PROFIL = null; document.body.classList.remove("rol-kurum"); location.hash = "#/"; girisEkrani(); };
   window.addEventListener("hashchange", yonlendir);
   basla();
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 })();

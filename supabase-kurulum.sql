@@ -238,11 +238,37 @@ select * from (values
 ) v(sira, ad, birim_fiyat, tur, zayiat)
 where not exists (select 1 from public.poz_fiyatlari);
 
--- KULLANICI EKLEME (her yeni kullanıcı için):
--- 1) Supabase > Authentication > Users > "Add user" ile e-posta ve şifre verin ("Auto confirm" işaretli).
--- 2) Sonra burada rolünü tanımlayın, örnek:
--- insert into public.kullanicilar (id, email, rol, kurum_adi)
---   select id, email, 'ibb', null from auth.users where email = 'personel@ornek.gov.tr';
--- insert into public.kullanicilar (id, email, rol, kurum_adi)
---   select id, email, 'kurum', 'İSKİ GENEL MÜDÜRLÜĞÜ' from auth.users where email = 'tekniker@iski.gov.tr';
--- Kurum adı, ruhsat kayıtlarındaki 'Talep sahibi' ile birebir aynı yazılmalıdır.
+-- AYBİS takibi ve kullanıcı başvurusu
+-- AYBİS'e aktarma bilgileri
+alter table public.ruhsatlar add column if not exists aybis_girildi boolean not null default false;
+alter table public.ruhsatlar add column if not exists aybis_no text;
+alter table public.ruhsatlar add column if not exists aybis_tarihi date;
+
+-- Kullanıcı başvurusu: yeni kayıt olan herkes "bekliyor" durumunda başlar, İBB onaylayana kadar hiçbir veriyi göremez
+alter table public.kullanicilar drop constraint if exists kullanicilar_rol_check;
+alter table public.kullanicilar add constraint kullanicilar_rol_check check (rol in ('ibb','kurum','bekliyor','pasif'));
+alter table public.kullanicilar add column if not exists ad_soyad text;
+alter table public.kullanicilar add column if not exists telefon text;
+alter table public.kullanicilar add column if not exists talep_kurum text;
+alter table public.kullanicilar add column if not exists created_at timestamptz not null default now();
+
+create or replace function public.yeni_kullanici() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.kullanicilar (id, email, rol, kurum_adi, ad_soyad, telefon, talep_kurum)
+  values (new.id, new.email, 'bekliyor', null,
+          left(new.raw_user_meta_data->>'ad_soyad', 120), left(new.raw_user_meta_data->>'telefon', 40), left(new.raw_user_meta_data->>'kurum', 160))
+  on conflict (id) do nothing;
+  return new;
+end $$;
+drop trigger if exists yeni_kullanici on auth.users;
+create trigger yeni_kullanici after insert on auth.users for each row execute function public.yeni_kullanici();
+
+-- Daha önce SQL ile eklenip kullanicilar tablosunda satırı olmayan hesaplar da listede görünsün
+insert into public.kullanicilar (id, email, rol)
+select u.id, u.email, 'bekliyor' from auth.users u
+where not exists (select 1 from public.kullanicilar k where k.id = u.id);
+
+-- KULLANICI EKLEME
+-- Kullanıcılar giriş ekranındaki "Hesap başvurusu" ile kendileri kayıt olur; İBB personeli uygulamadaki
+-- "Kullanıcılar" ekranından kurumunu seçip onaylar. Yalnızca İLK İBB kullanıcısını buradan yetkilendirin:
+-- update public.kullanicilar set rol = 'ibb' where email = 'personel@ornek.gov.tr';

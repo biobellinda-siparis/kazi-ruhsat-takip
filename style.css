@@ -113,3 +113,15 @@ body.rol-kurum .ibb { display:none !important; }
 .salt-okunur-not { background:#e3f2fd; padding:8px 10px; border-radius:6px; margin-bottom:10px; font-size:13px; }
 .dxf-katmanlar { border:1px solid var(--kenar); border-radius:8px; padding:8px 10px; margin-top:6px; background:#fafbfc; }
 .dxf-katmanlar label.onay { margin:4px 0; font-size:14px; }
+.pano { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px,1fr)); gap:8px; margin-bottom:10px; }
+.pano-kart { display:flex; flex-direction:column; align-items:flex-start; gap:2px; background:#fff; color:#1b1f23; border:1px solid var(--kenar); border-left:4px solid var(--ana); border-radius:8px; padding:8px 10px; text-align:left; font:inherit; }
+.pano-kart b { font-size:20px; } .pano-kart span { font-size:12.5px; color:#555; }
+button.pano-kart:hover { border-color:var(--ana); }
+.pano-kart.kirmizi { border-left-color:var(--kirmizi); } .pano-kart.turuncu { border-left-color:var(--turuncu); }
+.harita.buyuk { height:65vh; }
+.lejant { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; margin:6px 0; }
+.lejant span { display:inline-block; width:18px; height:5px; border-radius:2px; margin-right:-8px; }
+.cakisma { background:#fdecea; border:1px solid #f5b5b0; color:#7f1d1d; border-radius:8px; padding:8px 10px; margin-top:6px; font-size:13.5px; }
+.cakisma div { margin-top:3px; }
+.rozet { background:var(--kirmizi); color:#fff; border-radius:10px; padding:0 6px; font-size:12px; margin-left:2px; }
+tr.bekliyor td { background:#fff8e1; }

@@ -12,31 +12,36 @@ AYBİS erişilemediğinde kullanılmak üzere hazırlanmış, telefondan ve bilg
 - **Harita:** OpenStreetMap ve uydu görüntüsü üzerinde güzergah çizimi (uzunluk tranşe uzunluğuna yazılır). Yüklenen DXF dosyaları haritada gösterilir (varsayılan ITRF96 3° TM30; Ayarlar'dan değiştirilebilir).
 - **Dosyalar:** Fotoğraf (telefonda kamera açılır), DWG, DXF, PDF vb. Bir görsel "Forma koy" ile ruhsat formundaki proje alanına basılır.
 - **Ruhsat formu çıktısı:** Örnek ruhsat belgesi düzeninde 2 sayfa (A4 yatay): ruhsat formu ve taahhütname + mutabakat formu. Islak imza için yazdırılır.
-- **Excel'e aktar:** Ruhsatlar ve YFZ kalemleri iki sayfa halinde.
+- **Ruhsat defteri (Excel):** Ruhsat numarası sırasıyla tüm ruhsatlar ve YFZ kalemleri.
+- **AYBİS aktarımı:** Her ruhsatta "AYBİS'e girildi", AYBİS no ve tarih; listede "AYBİS bekliyor" etiketi ve filtresi.
+- **Özet panosu:** Devam eden, süresi geçen/dolmak üzere, ödemesi alınmamış, AYBİS'e girilmemiş ruhsat sayıları; karta tıklayınca liste süzülür.
+- **Genel harita ve çakışma:** Tüm güzergahlar tek haritada (duruma göre renkli). Tarihleri örtüşen iki kazının güzergahı 15 m'den yakınsa ruhsat ekranında ve haritada uyarı çıkar.
+- **Telefona kurulum:** Tarayıcı menüsünden "Ana ekrana ekle" ile uygulama gibi açılır.
 
 ## 1. Supabase (veritabanı, giriş, dosya deposu) – ücretsiz
 
 1. https://supabase.com adresinde hesap açın, **New project** deyin (bölge olarak Frankfurt önerilir).
 2. Soldaki **SQL Editor** > **New query** sayfasına `supabase-kurulum.sql` dosyasının tamamını yapıştırıp **Run** deyin.
-3. **Authentication > Sign In / Providers** sayfasında **Allow new users to sign up** seçeneğini kapatın (kullanıcıları yalnızca siz eklersiniz).
+3. **Authentication > Sign In / Providers** sayfasında **Allow new users to sign up** açık olsun (kurum personeli giriş ekranından başvurur; onaylanmayan hesap hiçbir veriyi göremez). **Confirm email** seçeneğini kapatmanız önerilir: Supabase'in ücretsiz e-posta gönderimi saatte birkaç e-postayla sınırlıdır, onay zaten sizin elinizdedir.
 4. **Project Settings > API** (Data API) sayfasından **Project URL** ve **anon public** anahtarını kopyalayıp `config.js` içine yazın. (anon anahtarı gizli değildir, sayfada görünmesi normaldir; veriyi giriş ve yetki kuralları korur.)
 
 ## 2. Kullanıcı ekleme
 
-1. **Authentication > Users > Add user > Create new user**: e-posta ve şifre girin, **Auto Confirm User** işaretli olsun.
-2. **SQL Editor**'da kullanıcının rolünü tanımlayın:
+1. İlk İBB hesabınızı giriş ekranındaki **Hesap başvurusu** ile açın (ya da Authentication > Users > Add user).
+2. Bu ilk hesabı **SQL Editor**'da yetkilendirin:
 
 ```sql
--- İBB personeli
-insert into public.kullanicilar (id, email, rol, kurum_adi)
-select id, email, 'ibb', null from auth.users where email = 'personel@ornek.gov.tr';
-
--- Kurum kullanıcısı (kurum adı, ruhsattaki "Talep sahibi" ile birebir aynı olmalı)
-insert into public.kullanicilar (id, email, rol, kurum_adi)
-select id, email, 'kurum', 'İSKİ GENEL MÜDÜRLÜĞÜ' from auth.users where email = 'tekniker@iski.gov.tr';
+update public.kullanicilar set rol = 'ibb' where email = 'sizin@adresiniz';
 ```
 
-Rolü tanımlanmamış hesap giriş yapamaz.
+3. Sonraki herkes giriş ekranından başvurur; İBB personeli uygulamadaki **Kullanıcılar** ekranından rolünü (Kurum / İBB personeli / Devre dışı) ve kurum adını seçip kaydeder. Kurum adı, ruhsatlardaki "Talep sahibi" ile birebir aynı olmalıdır.
+
+## Güncellemeler
+
+Kurulumu daha önce yaptıysanız şu dosyaları SQL Editor'da sırayla bir kez çalıştırın (tekrar çalıştırmak zarar vermez):
+
+- `guncelleme-1-ruhsat-no.sql`: otomatik ruhsat numarası
+- `guncelleme-2.sql`: AYBİS aktarma takibi, hesap başvurusu ve onayı
 
 ## 3. GitHub Pages ile yayınlama
 
